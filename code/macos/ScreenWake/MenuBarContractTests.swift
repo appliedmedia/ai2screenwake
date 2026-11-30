@@ -237,10 +237,10 @@ func runMenuBarContracts(assets: URL) throws {
             hardware.buttons = 0
             NSApplication.shared.sendEvent(routed(.leftMouseUp, statusButton: menu.button))
             pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
-            let passed = closedOnDown && !menu.popover.isShown && intents.count == before &&
+            let passed = closedDuringDequeue && closedOnDown && !menu.popover.isShown && intents.count == before &&
                 menu.button.image === icon && menu.preview.image === face && menu.statusLine.stringValue == text["status"]
             if !passed {
-                nativeFailures.append("DismissOpenStatusMenu: \(mode), dismiss-only press emitted \(Array(intents.dropFirst(before))) or left the menu open")
+                nativeFailures.append("DismissOpenStatusMenu: \(mode), closedDuringDequeue=\(closedDuringDequeue), closedOnDown=\(closedOnDown), shownAfterRelease=\(menu.popover.isShown), intents=\(Array(intents.dropFirst(before)))")
                 menu.popover.close()
             }
             print("Given a real transient menu with protection \(mode), When status Down reaches monitor and cell, Then it only dismisses")
