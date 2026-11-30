@@ -3,16 +3,17 @@ Feature: Canonical native application build
   Packaging admits only the documented release configuration and preserves complete outputs on failure.
 
   @daily_version
-  Scenario Outline: An owned successful publication selects the next local daily version
+  Scenario Outline: An owned successful publication selects the next local daily version with a spaced revision
     Given an owned signed application with published version "<previous>"
     When the build freezes local date "2026.11.18"
     Then every producer and native metadata use frozen version "<expected>"
 
     Examples:
-      | previous       | expected        |
-      | legacy         | v2026.11.18(1)   |
-      | 2026.11.18:3    | v2026.11.18(4)   |
-      | 2026.11.17:9    | v2026.11.18(1)   |
+      | previous              | expected        |
+      | legacy                | v2026.11.18 (1)  |
+      | 2026.11.18:3           | v2026.11.18 (4)  |
+      | unspaced 2026.11.18:1  | v2026.11.18 (2)  |
+      | 2026.11.17:9           | v2026.11.18 (1)  |
 
   @daily_version
   Scenario: Failed versioned publication does not consume a successful revision
@@ -33,10 +34,11 @@ Feature: Canonical native application build
     Then version allocation fails without changing the previous application
 
     Examples:
-      | previous        |
-      | 2026.11.18:9999  |
-      | 2026.11.19:1     |
-      | malformed       |
+      | previous                 |
+      | 2026.11.18:9999           |
+      | 2026.11.19:1              |
+      | malformed                |
+      | wrong-source 2026.11.18:1 |
 
   @daily_version
   Scenario: A same-source compiler artifact from another revision is rejected before snapshot replacement
