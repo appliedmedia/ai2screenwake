@@ -184,7 +184,7 @@ fn sign_fixture(app: &Path) {
     }
 }
 
-fn version_fixture(root: &Path, app: &Path, version: &build::version::BuildVersion) {
+fn version_fixture(root: &Path, app: &Path, version: &build::version::BuildVersion, stamp: String) {
     let plist = fs::read_to_string(app.join("Contents/Info.plist"))
         .unwrap()
         .replace(
@@ -203,7 +203,7 @@ fn version_fixture(root: &Path, app: &Path, version: &build::version::BuildVersi
     let mut provenance: serde_json::Value =
         serde_json::from_slice(&fs::read(&provenance_path).unwrap()).unwrap();
     provenance["build_version"] = serde_json::to_value(version).unwrap();
-    provenance["build_stamp"] = serde_json::json!(version.stamp("owned-test-fixture"));
+    provenance["build_stamp"] = serde_json::json!(stamp);
     let payload: Vec<_> = build::bundle_paths()
         .iter()
         .filter(|path| {
@@ -227,6 +227,7 @@ fn published_version(world: &mut Bundle, previous: String) {
     prepare_upgrade(world, false, false);
     let app = world.root().join(build::TARGET);
     if previous != "legacy" {
+        let (stamp_style, previous) = previous.split_once(' ').unwrap_or(("current", &previous));
         let version = if previous == "malformed" {
             build::version::BuildVersion {
                 date: "2026.11.31".into(),
@@ -239,7 +240,22 @@ fn published_version(world: &mut Bundle, previous: String) {
                 revision: revision.parse().unwrap(),
             }
         };
-        version_fixture(world.root(), &app, &version);
+        let stamp = match stamp_style {
+            "current" => version.stamp("owned-test-fixture"),
+            "unspaced" | "wrong-source" => {
+                let source = if stamp_style == "unspaced" {
+                    "owned-test-fixture"
+                } else {
+                    "wrong-source"
+                };
+                format!(
+                    "AI2SW_BUILD:v{}({}):{source}:release:aarch64-apple-darwin:macos13.0",
+                    version.date, version.revision
+                )
+            }
+            _ => panic!("unknown fixture stamp style: {stamp_style}"),
+        };
+        version_fixture(world.root(), &app, &version, stamp);
     }
     world.previous_files = Some(fixture_files(&app));
 }
@@ -278,9 +294,11 @@ fn consistent_version(world: &mut Bundle, expected: String) {
             vars["AI2SW_BUILD_VERSION"].as_deref(),
             Some(expected.as_str())
         );
+        let expected_stamp =
+            format!("AI2SW_BUILD:{expected}:same-source:release:aarch64-apple-darwin:macos13.0");
         assert_eq!(
             vars["AI2SW_BUILD_STAMP"].as_deref(),
-            Some(version.stamp("same-source").as_str())
+            Some(expected_stamp.as_str())
         );
     }
     let template = fs::read_to_string(
@@ -325,7 +343,7 @@ fn unconsumed_revision(world: &mut Bundle) {
         build::version::allocate(world.root(), "2026.11.18")
             .unwrap()
             .display(),
-        "v2026.11.18(2)"
+        "v2026.11.18 (2)"
     );
     assert_eq!(world.frozen_version.as_ref().unwrap().revision, 2);
 }
@@ -334,7 +352,12 @@ fn unconsumed_revision(world: &mut Bundle) {
 fn publish_version(world: &mut Bundle) {
     let version = build::version::allocate(world.root(), "2026.11.18").unwrap();
     let staged = world.root().join("staging/ai2sw.app");
-    version_fixture(world.root(), &staged, &version);
+    version_fixture(
+        world.root(),
+        &staged,
+        &version,
+        version.stamp("owned-test-fixture"),
+    );
     build::publish(world.root(), &staged).unwrap();
 }
 
@@ -344,7 +367,7 @@ fn consumed_revision(world: &mut Bundle) {
         build::version::allocate(world.root(), "2026.11.18")
             .unwrap()
             .display(),
-        "v2026.11.18(3)"
+        "v2026.11.18 (3)"
     );
     assert_eq!(
         fixture_files(&world.root().join("staging/ai2sw.app")),

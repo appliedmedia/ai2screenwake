@@ -77,6 +77,15 @@ final class MenuContractPopover: NSPopover {
 }
 
 @MainActor
+private final class InvisiblePopoverContent: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.alphaValue = 0
+        window?.ignoresMouseEvents = true
+    }
+}
+
+@MainActor
 func runMenuBarContracts(assets: URL) throws {
     guard let nativeApplication = MenuContractApplication.shared as? MenuContractApplication else {
         throw MenuContractFailure.failed("The native event delivery witness must use the shared contract application")
@@ -146,11 +155,12 @@ func runMenuBarContracts(assets: URL) throws {
                       "corner_installed": false, "corner_on": true]
     routeView.render(text: routeText, flags: routeFlags)
     func routed(_ type: NSEvent.EventType, x: CGFloat = 11, control: Bool = false,
-                timestamp: TimeInterval? = nil) -> NSEvent {
-        NSEvent.mouseEvent(
-            with: type, location: routeView.button.convert(NSPoint(x: x, y: 11), to: nil),
+                timestamp: TimeInterval? = nil, statusButton: NSButton? = nil) -> NSEvent {
+        let button = statusButton ?? routeView.button
+        return NSEvent.mouseEvent(
+            with: type, location: button.convert(NSPoint(x: x, y: 11), to: nil),
             modifierFlags: control ? .control : [], timestamp: timestamp ?? ProcessInfo.processInfo.systemUptime,
-            windowNumber: routeWindow.windowNumber, context: nil, eventNumber: 1,
+            windowNumber: button.window!.windowNumber, context: nil, eventNumber: 1,
             clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
         )!
     }
@@ -175,6 +185,76 @@ func runMenuBarContracts(assets: URL) throws {
         try require(next.type == event.type && next.windowNumber == event.windowNumber,
                     "Own queue expected \(event), got \(next), current \(String(describing: NSApplication.shared.currentEvent))")
         return next
+    }
+    func dismissOpenMenuCase() throws {
+        var intents: [NativeIntent] = []
+        let hardware = MenuContractPointer()
+        let menu = try MenuBarController(
+            assets: assets,
+            makeStatusButton: { width in
+                let size = width == NSStatusItem.squareLength ? NSStatusBar.system.thickness : width
+                return (nil, NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: size, height: size)))
+            },
+            pressedMouseButtons: { hardware.buttons },
+            mouseLocation: { hardware.location },
+            emit: { intents.append($0) }, terminate: {}
+        )
+        let anchor = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 100, height: 100),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        anchor.isReleasedWhenClosed = false
+        anchor.alphaValue = 0
+        anchor.ignoresMouseEvents = true
+        anchor.contentView?.addSubview(menu.button)
+        // An ordered, invisible anchor lets the real transient popover process own-queue events.
+        menu.popover.contentViewController?.view.addSubview(InvisiblePopoverContent(frame: .zero))
+        anchor.orderBack(nil)
+        defer { menu.popover.close(); menu.button.removeFromSuperview(); anchor.close() }
+
+        for enabled in [false, true] {
+            var text = routeText
+            let mode = enabled ? "on" : "off"
+            text["status"] = enabled ? "Mode: No Sleep" : "Mode: Can Sleep"
+            text["icon_asset"] = "menu-\(mode)"
+            text["preview_asset"] = "preview-\(mode)"
+            menu.render(text: text, flags: routeFlags)
+            let icon = menu.button.image
+            let face = menu.preview.image
+            NSApplication.shared.sendEvent(routed(.rightMouseUp, statusButton: menu.button))
+            try require(menu.popover.isShown && menu.popover.contentViewController?.view.window?.alphaValue == 0,
+                        "Given a shown, invisible real transient menu, with protection \(mode)")
+            let before = intents.count
+            hardware.buttons = 1
+            let down = try dequeueOwn(routed(.leftMouseDown, statusButton: menu.button))
+            let closedDuringDequeue = !menu.popover.isShown
+            NSApplication.shared.sendEvent(down)
+            let closedOnDown = !menu.popover.isShown
+            let syntheticUp = routed(.leftMouseUp, timestamp: down.timestamp, statusButton: menu.button)
+            NSApplication.shared.postEvent(syntheticUp, atStart: true)
+            menu.button.mouseDown(with: down)
+            pumpRoute(until: Date(timeIntervalSinceNow: enabled ? 0.49 : 0.03))
+            hardware.buttons = 0
+            NSApplication.shared.sendEvent(routed(.leftMouseUp, statusButton: menu.button))
+            pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
+            let passed = closedOnDown && !menu.popover.isShown && intents.count == before &&
+                menu.button.image === icon && menu.preview.image === face && menu.statusLine.stringValue == text["status"]
+            if !passed {
+                nativeFailures.append("DismissOpenStatusMenu: \(mode), dismiss-only press emitted \(Array(intents.dropFirst(before))) or left the menu open")
+                menu.popover.close()
+            }
+            print("Given a real transient menu with protection \(mode), When status Down reaches monitor and cell, Then it only dismisses")
+            print("ACTUAL_STATUS_ROUTE case=dismiss-open-menu-\(mode) closedDuringDequeue=\(closedDuringDequeue) held=\(enabled) passed=\(passed)")
+
+            let afterDismissal = intents.count
+            hardware.buttons = 1
+            NSApplication.shared.sendEvent(try dequeueOwn(routed(.leftMouseDown, statusButton: menu.button)))
+            try require(intents.count == afterDismissal, "The next closed-menu click must wait for actual release")
+            hardware.buttons = 0
+            pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
+            try require(Array(intents.dropFirst(afterDismissal)) == [.toggle] && !menu.popover.isShown,
+                        "The next closed-menu click must toggle once without reopening")
+        }
     }
     func verifyUnrelatedDiscard(before marker: NSEvent, context: String) throws {
         let delivered = nativeApplication.deliveredKeys.count
@@ -484,6 +564,7 @@ func runMenuBarContracts(assets: URL) throws {
             print("NATIVE_ORIGINAL_KEY_DELIVERY case=\(name) originals=\(originalKeys.values.count) delivered=\(delivered.count) unchanged=true")
         }
     }
+    try dismissOpenMenuCase()
     try releaseRaceCase("post-release-travel", nextPress: false)
     try releaseRaceCase("between-poll-clicks", nextPress: true)
     try routeCase("synthetic-up-hold", held: true)
@@ -541,9 +622,12 @@ func runMenuBarContracts(assets: URL) throws {
     if routeView.popover.contentSize.height > 222 {
         nativeFailures.append("CompactTopSlack: actual menu height \(routeView.popover.contentSize.height) exceeds the requested setup-action layout")
     }
-    if routeView.popover.contentViewController?.view.subviews.compactMap({ $0 as? NSTextField })
-        .contains(where: { $0.stringValue == buildVersion() }) != true {
-        nativeFailures.append("FrozenVersionFooter: no Rust-projected development version is rendered")
+    let footer = routeView.versionLine.stringValue
+    if routeView.versionLine.superview !== routeView.popover.contentViewController?.view ||
+        footer != buildVersion() ||
+        (footer != "Development" && footer.range(of: #"\Av[0-9]{4}\.[0-9]{2}\.[0-9]{2} \([1-9][0-9]{0,3}\)\z"#,
+                                                 options: .regularExpression) == nil) {
+        nativeFailures.append("FrozenVersionFooter: expected the Rust-projected version with one space before the revision, got '\(footer)'")
     }
     let beforeInfo = routeInputs.count
     routeView.infoItem.performClick(nil)

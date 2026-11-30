@@ -231,7 +231,7 @@ private final class StatusPointerCell: NSButtonCell {
 }
 
 @MainActor
-final class MenuBarController: NSObject, NSWindowDelegate {
+final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private static let statusWidth = NSStatusItem.squareLength
     private static let releaseKeyBudget = 32
     private static let pressPollInterval: TimeInterval = 0.015
@@ -264,6 +264,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     private var activePress: StatusPress?
     private var lastPressTimestamp: TimeInterval?
     private var lastPressWindow: Int?
+    private var transientCloseDown: NSEvent?
     private var pressTimer: Timer?
     private var keyboardTimer: Timer?
     private var eventMonitor: Any?
@@ -361,6 +362,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         popover.contentSize = content.frame.size
         popover.behavior = .transient
         popover.animates = false
+        popover.delegate = self
         preview.setButtonType(.momentaryChange)
         preview.isBordered = false
         preview.setAccessibilityRole(.button)
@@ -458,9 +460,17 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         guard hasProjection else { return }
         emit(.queryCorners)
         menuAnchor = button.bounds
+        transientCloseDown = nil
         if displaySurfaces {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
+    }
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        // AppKit can close a transient popover during dequeue, before the monitor or cell sees Down.
+        let event = NSApplication.shared.currentEvent
+        transientCloseDown = event?.type == .leftMouseDown ? event : nil
+        return true
     }
 
     private func cancelPress() {
@@ -573,7 +583,12 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             guard inside, hasProjection else { return nil }
             let window = button.window?.windowNumber ?? event.windowNumber
             if lastPressTimestamp == event.timestamp, lastPressWindow == window { return nil }
-            if let press = activePress, !press.held, event.timestamp > press.timestamp {
+            let controlClick = event.modifierFlags.contains(.control)
+            let closedForDown = transientCloseDown?.timestamp == event.timestamp &&
+                transientCloseDown?.windowNumber == event.windowNumber
+            transientCloseDown = nil
+            let dismissOnly = !controlClick && (popover.isShown || closedForDown)
+            if !dismissOnly, let press = activePress, !press.held, event.timestamp > press.timestamp {
                 finishPress()
                 // Key delivery may have started another press or closed the view.
                 guard activePress == nil, hasProjection else { return nil }
@@ -581,11 +596,15 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             cancelPress()
             lastPressTimestamp = event.timestamp
             lastPressWindow = window
+            if dismissOnly {
+                if popover.isShown { popover.close() }
+                return nil
+            }
             activePress = StatusPress(
                 window: window, origin: mouseLocation(), timestamp: event.timestamp
             )
             button.highlight(true)
-            if event.modifierFlags.contains(.control) {
+            if controlClick {
                 activePress?.held = true
                 cancelPress()
                 openMenu()

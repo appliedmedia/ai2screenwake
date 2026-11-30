@@ -54,7 +54,7 @@ impl BuildVersion {
 
     /// Exact product copy shared by the compiled runtime, MCP, native footer and receipts.
     pub(crate) fn display(&self) -> String {
-        format!("v{}({})", self.date, self.revision)
+        format!("v{} ({})", self.date, self.revision)
     }
 
     /// Changing even only the revision changes every Cargo producer's tracked compiler input.
@@ -184,14 +184,15 @@ pub(crate) fn allocate(root: &Path, date: &str) -> Result<BuildVersion> {
         let version: BuildVersion = serde_json::from_value(value.clone())?;
         version.validate()?;
         let revision = version.revision.to_string();
+        let sha = provenance["git_sha"]
+            .as_str()
+            .ok_or("missing previous source SHA")?;
+        let stamp = version.stamp(sha);
+        // Accept the old spelling only for a verified predecessor, never for a new producer.
+        let legacy_stamp = stamp.replacen(" (", "(", 1);
         if plist["CFBundleShortVersionString"] != version.date
             || plist["CFBundleVersion"].as_str() != Some(revision.as_str())
-            || provenance["build_stamp"]
-                != version.stamp(
-                    provenance["git_sha"]
-                        .as_str()
-                        .ok_or("missing previous source SHA")?,
-                )
+            || (provenance["build_stamp"] != stamp && provenance["build_stamp"] != legacy_stamp)
         {
             return Err("previous signed bundle/version provenance does not agree".into());
         }
