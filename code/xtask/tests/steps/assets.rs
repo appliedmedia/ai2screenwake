@@ -91,7 +91,7 @@ fn copy_directory(source: &Path, destination: &Path) {
     }
 }
 
-fn assert_export_identity(root: &Path, original: &[u8]) {
+fn assert_export_identity(root: &Path, original: &[u8]) -> assets::Manifest {
     let target = root.join(assets::TARGET);
     let copied = fs::read(target.join("manifest.json")).unwrap();
     assert_eq!(copied, original);
@@ -110,6 +110,7 @@ fn assert_export_identity(root: &Path, original: &[u8]) {
     {
         assert_eq!(&assets::checksum(&path).unwrap(), checksum);
     }
+    manifest
 }
 
 #[given("the canonical ScreenWake artwork masters")]
@@ -193,16 +194,16 @@ async fn existing(world: &mut Artwork) {
             .expect("the production exporter must create the shared complete fixture");
         let target = root.join(assets::TARGET);
         copy_directory(&complete.join(assets::TARGET), &target);
-        assert_export_identity(&root, original);
+        let manifest = assert_export_identity(&root, original);
         sender
-            .send(original.clone())
+            .send((original.clone(), manifest))
             .expect("scenario still owns its isolated fixture");
     });
-    world.previous_manifest = Some(
-        receiver
-            .await
-            .expect("shared fixture preparation completed"),
-    );
+    let (original, manifest) = receiver
+        .await
+        .expect("shared fixture preparation completed");
+    world.previous_manifest = Some(original);
+    world.result = Some(Ok(manifest));
 }
 
 #[given(expr = "the {string} master defect")]
@@ -727,24 +728,29 @@ fn native_raster(source: &str, size: u32) -> resvg::tiny_skia::Pixmap {
     pixels
 }
 
-fn awake_eye_outline_source(source: &str) -> String {
+fn awake_eyes_source(source: &str) -> String {
     let document = roxmltree::Document::parse(source).unwrap();
-    let outlines = document
-        .root_element()
+    let root = document.root_element();
+    let definitions = root
+        .children()
+        .find(|node| node.has_tag_name("defs"))
+        .expect("the eye reference needs the local mask definitions");
+    let eyes = root
         .children()
         .find(|node| node.attribute("id") == Some("wide-open-eyes"))
-        .expect("the On mask reference needs two visible eye outlines");
-    let shapes: Vec<_> = outlines
+        .expect("the On reference needs both visible eyes");
+    let shapes: Vec<_> = eyes
         .children()
         .filter(roxmltree::Node::is_element)
         .collect();
     assert!(
         shapes.len() == 2 && shapes.iter().all(|node| node.has_tag_name("ellipse")),
-        "only the two eye outlines may contribute to the reference raster"
+        "only the two eye shapes may contribute to the reference raster"
     );
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{}</svg>"#,
-        &source[outlines.range()]
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{}{}</svg>"#,
+        &source[definitions.range()],
+        &source[eyes.range()]
     )
 }
 
@@ -811,7 +817,7 @@ fn reject_base_mutants(world: &mut Artwork) {
 }
 
 #[then(
-    "all densities retain smaller paired left ears and equally weighted cabinet and screen borders"
+    "all densities retain smaller paired left ears and fit taller equally weighted cabinet and screen borders"
 )]
 fn compact_ears_and_borders(world: &mut Artwork) {
     let mut failures = Vec::new();
@@ -854,13 +860,24 @@ fn compact_ears_and_borders(world: &mut Artwork) {
                 ink(2, 5, 3, 6) > 0 && ink(5, 10, 3, 6) > 0,
                 "{state}/{size}: both shortened left strokes must remain visible"
             );
+            for (row, columns, alpha) in [(21, 7..19, 255), (22, 7..19, 0), (23, 3..21, 255)] {
+                for y in row * scale..(row + 1) * scale {
+                    for x in columns.start * scale..columns.end * scale {
+                        assert_eq!(
+                            image.pixel(x, y).unwrap().alpha(),
+                            alpha,
+                            "{state}/{size}: taller inset, clear gap and full cabinet bottom at ({x}, {y})"
+                        );
+                    }
+                }
+            }
             let column_ink = |top, bottom| -> u32 {
                 (top * scale..bottom * scale)
                     .map(|y| u32::from(image.pixel(13 * scale, y).unwrap().alpha()))
                     .sum()
             };
             let (outer, inner, gap) = if state == "on" {
-                (column_ink(22, 23), column_ink(20, 21), 21)
+                (column_ink(23, 24), column_ink(21, 22), 22)
             } else {
                 (column_ink(6, 9), column_ink(9, 11), 8)
             };
@@ -881,9 +898,7 @@ fn compact_ears_and_borders(world: &mut Artwork) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[then(
-    "the oversized awake eyes cut through both top borders with distinct pupils and a straight mouth"
-)]
+#[then("the solid awake eyes cover both top borders with clear pupils and a straight mouth")]
 fn awake_eyes_and_mouth(world: &mut Artwork) {
     let source = fs::read_to_string(
         world
@@ -891,10 +906,10 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
             .join("code/macos/ScreenWake/Resources/Artwork/menu-on.svg"),
     )
     .unwrap();
-    let outline_source = awake_eye_outline_source(&source);
+    let eyes_source = awake_eyes_source(&source);
     for size in [24, 48, 96, 192] {
         let image = raster(world, "on", size);
-        let outlines = native_raster(&outline_source, size);
+        let eyes = native_raster(&eyes_source, size);
         let scale = size / 24;
         let at = |x, y| alpha_at(&image, x, y);
         for cx in [9.1, 16.5] {
@@ -902,34 +917,32 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
                 at(cx, 5.4) > 64,
                 "on/{size}: eye at {cx} rises above the cabinet"
             );
+            let pupil = at(cx, 11.5);
+            let fill = [at(cx - 2.0, 11.5), at(cx + 2.0, 11.5)];
+            assert!(
+                pupil == 0 && fill.into_iter().all(|alpha| alpha >= 192),
+                "on/{size}: eye at {cx} needs an inked surround and transparent pupil, got pupil alpha {pupil} and fill alpha {fill:?}"
+            );
             let center = (cx * f64::from(scale)) as u32;
             for row in [7, 9] {
                 for y in row * scale..(row + 1) * scale {
-                    let outline_ink = |x| outlines.pixel(x, y).unwrap().alpha() != 0;
-                    let left = (0..center)
-                        .rfind(|&x| outline_ink(x))
-                        .expect("visible left eye edge");
-                    let right = (center + 1..size)
-                        .find(|&x| outline_ink(x))
-                        .expect("visible right eye edge");
-                    for x in left + 1..right {
+                    for x in center - scale..center + scale {
                         assert_eq!(
                             image.pixel(x, y).unwrap().alpha(),
-                            0,
-                            "on/{size}: eye at {cx} must clear border ink at ({x}, {y})"
+                            255,
+                            "on/{size}: solid eye at {cx} must cover the top border at ({x}, {y})"
                         );
                     }
                 }
             }
-            let pupil = at(cx, 11.5);
-            assert!(pupil >= 192, "on/{size}: each pupil remains visible");
-            for side in [-1.0, 1.0] {
-                let gap = at(cx + side * 1.8, 11.5);
-                let outline = at(cx + side * 3.1, 11.5);
-                assert!(
-                    outline >= 128 && 2 * u16::from(gap) < u16::from(pupil.min(outline)),
-                    "on/{size}: pupil at {cx} needs a clear gap, got gap alpha {gap}, outline alpha {outline}"
-                );
+            for y in 10 * scale..13 * scale {
+                for x in center - 2 * scale..=center + 2 * scale {
+                    assert_eq!(
+                        image.pixel(x, y),
+                        eyes.pixel(x, y),
+                        "on/{size}: no frame ink through the pupil at ({x}, {y})"
+                    );
+                }
             }
         }
         assert!(
@@ -946,7 +959,7 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
             for y in (17 * scale..18 * scale).chain(19 * scale..20 * scale) {
                 assert_eq!(
                     image.pixel(x, y),
-                    outlines.pixel(x, y),
+                    eyes.pixel(x, y),
                     "on/{size}: boxed mouth ink at ({x}, {y})"
                 );
             }
@@ -1070,15 +1083,20 @@ fn tv_faces(world: &mut Artwork) {
             .collect();
         let [x, y, width, height] = rectangles[0];
         let [sx, sy, sw, sh] = rectangles[1];
+        assert_eq!(
+            [x, y, width, sx, sy, sw],
+            [0.5, 7.5, 23.0, 4.5, 9.5, 16.5],
+            "{state}: the taller outlines keep their original width and top position"
+        );
         assert!(
-            width > height * 1.4 && sw > sh * 1.4,
+            width > height && sw > sh,
             "cabinet and screen read as landscape television, not a rounded square"
         );
         assert!(
             sx > x && sy > y && sx + sw < x + width && sy + sh < y + height,
             "the screen outline must sit distinctly inside the cabinet"
         );
-        let outline_source = (state == "on").then(|| awake_eye_outline_source(&source));
+        let eyes_source = (state == "on").then(|| awake_eyes_source(&source));
         for size in [24, 48, 96, 192] {
             let image = raster(world, state, size);
             let alpha = |x, y| alpha_at(&image, x, y);
@@ -1094,15 +1112,15 @@ fn tv_faces(world: &mut Artwork) {
                 both_antenna_rays_visible(&image),
                 "both distinct shortened left rabbit-ear strokes must actually render"
             );
-            if let Some(source) = &outline_source {
-                let outlines = native_raster(source, size);
+            if let Some(source) = &eyes_source {
+                let eyes = native_raster(source, size);
                 let scale = size / 24;
                 for y in 0..6 * scale {
                     for x in 11 * scale..size {
                         assert_eq!(
                             image.pixel(x, y),
-                            outlines.pixel(x, y),
-                            "on/{size}: only eye outlines belong in the upper right at ({x}, {y})"
+                            eyes.pixel(x, y),
+                            "on/{size}: only the eyes belong in the upper right at ({x}, {y})"
                         );
                     }
                 }

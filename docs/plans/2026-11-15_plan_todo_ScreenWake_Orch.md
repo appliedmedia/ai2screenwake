@@ -16,6 +16,15 @@
 * [x] U8: [PR #15](<https://github.com/appliedmedia/ai2screenwake/pull/15>) merged as `49f69bb`. Clicking the menu-bar TV while its dropdown is open only dismisses it, without toggling or cycling a face, even through hold and release. The next normal click toggles on release. The Rust-projected version has one space before the revision, for example `v2026.11.30 (2)`, without changing native plist fields or rejecting an owned unspaced predecessor. INT-0023 names the regressions.
 * [x] U9: `43d9384` delivered the oversized awake eyes and raised lower knob to the On menu-bar icon and large preview. The transparent eye openings cut through both top borders. U9 did not change Off/Error art, the detailed app icon or runtime behavior.
 * [ ] U10: Move the antenna slightly farther left on all three menu faces, use the same upper-left knobs on each, and move the Off Zzz one logical pixel left. Preserve the faces, Zzz spacing and cabinet clearance, detailed app icon and runtime behavior.
+* [ ] U11: Local menu icon readability trial from `d71de11`. Extend all three cabinets and inset screens downward one point at unchanged width. Fill the No Sleep eyes with adaptive template ink and cut out the pupils. Preserve the faces, antenna, selectors, Off Zzz, detailed app icon and stroke weights. No push, release, app replacement or physical acceptance.
+
+U11 owner: Task `task_a72c0b1f6bcc` / Dispatch `ctx_c95b48d891b5`, branch `menu-icon-readability`, worktree `/Users/acoven/dev/ai2sw/workspaces/main/menu-icon-readability`. Baseline `mod:c40+s85='copilot:gpt-5.6-terra:1M:xhigh'`; actual Copilot PID `34275` argv shows `gpt-6.2-sol`, `long_context` and `max`, numeric context window unverified. Startup receipt: `msg_42d4abf6e217`.
+
+U11 requirement-first on unchanged artwork: `CompactEarsAndEqualCabinetBorders` and `AwakeEyesAndSingleLineMouth` each failed at 24 pixels after a successful compile. The inset lacked the new bottom row, and the pupil center was opaque with a clear surround. Two failed scenarios, four passing and two failing steps, exit 101 in 26.94 seconds including cold compile. The same requirements check the trial at 24/48/96/192 pixels.
+
+The first corrected asset run passed all 23 scenarios and 83 steps but exceeded the existing ten-second runner limit, exit 101 in 16.98 external seconds. The read-only raster cases now share the verified production export, with isolated files per scenario; regeneration and failure cases still run the exporter and the timing limit is unchanged.
+
+U11 working-source check: `cargo test --locked -p xtask --test assets -- --concurrency 3 --color never` passed 23 scenarios and 83 steps on Rust 1.97.1, exit 0 in 8.015343 runner seconds and 10.48 external seconds including compilation. The fixture checks actual PNGs at all four densities; menu-bar visibility in the running app has not been tested.
 
 U10 direct-main authorization, AndrewC at `2026-11-30T19:10:48.851-08:00`: "Please push everything to origin/main." Scope is the pending three-face SVG alignment, paired asset checks and documentation. No app replacement was requested for U10.
 

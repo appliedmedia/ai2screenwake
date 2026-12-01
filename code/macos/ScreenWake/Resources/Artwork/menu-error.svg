@@ -4,8 +4,8 @@
   <desc id="menu-error-description">The same landscape television with two left selector pixels, an inset screen, left rabbit ears, X X eyes and a frown, without sleep marks or punctuation. Attention does not change observed protection.</desc>
   <g id="television-frame" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
     <path id="left-rabbit-ears" d="M2.56 5.226L4.4 7.25L5.872 4.674"/>
-    <rect id="cabinet" x="0.5" y="7.5" width="23" height="15" rx="2.5" stroke-width="1"/>
-    <rect id="inset-screen" x="4.5" y="9.5" width="16.5" height="11" rx="1.6" stroke-width="1"/>
+    <rect id="cabinet" x="0.5" y="7.5" width="23" height="16" rx="2.5" stroke-width="1"/>
+    <rect id="inset-screen" x="4.5" y="9.5" width="16.5" height="12" rx="1.6" stroke-width="1"/>
     <path id="crossed-eyes" d="M7.5 12L10.5 15M7.5 15L10.5 12M15.5 12L18.5 15M15.5 15L18.5 12"/>
     <path id="frown" d="M10 19Q13 16.5 16 19" stroke-width="1.1"/>
   </g>

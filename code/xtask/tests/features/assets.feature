@@ -15,7 +15,7 @@ Feature: Native artwork export
   @antenna_fit
   Scenario: Round antenna strokes stay above the cabinet interior at every native density
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
+    And a complete current asset export
     Then all faces share the left antenna and its full stroke stays above the cabinet interior
 
   @provider_initial
@@ -33,37 +33,37 @@ Feature: Native artwork export
   @sleep_menu
   Scenario: ShortRaysWithoutAntennaBase
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
+    And a complete current asset export
     Then all densities show lower short antenna rays without a horizontal base
 
   @artwork_polish
   Scenario: CompactEarsAndEqualCabinetBorders
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
-    Then all densities retain smaller paired left ears and equally weighted cabinet and screen borders
+    And a complete current asset export
+    Then all densities retain smaller paired left ears and fit taller equally weighted cabinet and screen borders
 
   @artwork_polish @oversized_eyes
   Scenario: AwakeEyesAndSingleLineMouth
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
-    Then the oversized awake eyes cut through both top borders with distinct pupils and a straight mouth
+    And a complete current asset export
+    Then the solid awake eyes cover both top borders with clear pupils and a straight mouth
 
   @artwork_polish
   Scenario: SmallestSleepMarkClearsCabinet
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
+    And a complete current asset export
     Then the three left-shifted sleep marks ascend with a full logical pixel of cabinet clearance
 
   @compact_tv @selector_pixels
   Scenario: CrispSelectorPixelsKeepOneColumnGaps
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
+    And a complete current asset export
     Then all native densities show the same two left selectors separated from the inset screen border
 
   @tv_faces
   Scenario: TVScreenLeftEarsSleepRightNoErrorPunctuation
     Given the canonical ScreenWake artwork masters
-    When the native asset exporter runs
+    And a complete current asset export
     Then rendered TV faces have inset screens and left ears with sleep marks only at the Off upper right
 
   Scenario: Approved vector masters produce native application and menu assets
