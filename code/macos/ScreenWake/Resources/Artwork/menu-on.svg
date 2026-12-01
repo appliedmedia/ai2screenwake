@@ -10,7 +10,7 @@
     </mask>
   </defs>
   <g id="television-frame" mask="url(#awake-eye-cutouts)" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-    <path id="left-rabbit-ears" d="M2.96 5.226L4.8 7.25L6.272 4.674"/>
+    <path id="left-rabbit-ears" d="M2.56 5.226L4.4 7.25L5.872 4.674"/>
     <rect id="cabinet" x="0.5" y="7.5" width="23" height="15" rx="2.5" stroke-width="1"/>
     <rect id="inset-screen" x="4.5" y="9.5" width="16.5" height="11" rx="1.6" stroke-width="1"/>
   </g>

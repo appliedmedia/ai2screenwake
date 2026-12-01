@@ -3,7 +3,7 @@
   <title id="menu-off-title">AI2ScreenWake off</title>
   <desc id="menu-off-description">A landscape television with two left selector pixels, an inset screen, left rabbit ears, closed eyes, a smile and ascending vector Zzz at the upper right. Idle protection is off.</desc>
   <g id="television-frame" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-    <path id="left-rabbit-ears" d="M4.16 5.226L6 7.25L7.472 4.674"/>
+    <path id="left-rabbit-ears" d="M2.56 5.226L4.4 7.25L5.872 4.674"/>
     <rect id="cabinet" x="0.5" y="7.5" width="23" height="15" rx="2.5" stroke-width="1"/>
     <rect id="inset-screen" x="4.5" y="9.5" width="16.5" height="11" rx="1.6" stroke-width="1"/>
     <path id="closed-eyes" d="M7 13Q9 15.5 11 13M15 13Q17 15.5 19 13"/>
@@ -11,12 +11,12 @@
   </g>
   <g id="left-selectors" fill="#000">
     <rect x="2" y="12" width="1" height="1"/>
-    <rect x="2" y="17" width="1" height="1"/>
+    <rect x="2" y="15" width="1" height="1"/>
   </g>
   <g id="right-sleep-marks" fill="none" stroke="#000" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12.5 3.5H14.5L12.5 5.5H14.5"/>
-    <path d="M16 2.25H18.5L16 4.75H18.5"/>
-    <path d="M20 1H23L20 4H23"/>
+    <path d="M11.5 3.5H13.5L11.5 5.5H13.5"/>
+    <path d="M15 2.25H17.5L15 4.75H17.5"/>
+    <path d="M19 1H22L19 4H22"/>
   </g>
 </svg>
 <!-- end menu-off.svg -->

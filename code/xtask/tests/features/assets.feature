@@ -16,7 +16,7 @@ Feature: Native artwork export
   Scenario: Round antenna strokes stay above the cabinet interior at every native density
     Given the canonical ScreenWake artwork masters
     When the native asset exporter runs
-    Then the complete antenna stroke and antialiasing stay above the cabinet interior
+    Then all faces share the left antenna and its full stroke stays above the cabinet interior
 
   @provider_initial
   Scenario: Equivalent local and ancestor antenna transforms preserve exported pixels
@@ -52,13 +52,13 @@ Feature: Native artwork export
   Scenario: SmallestSleepMarkClearsCabinet
     Given the canonical ScreenWake artwork masters
     When the native asset exporter runs
-    Then the three ascending sleep marks leave a full logical pixel above the cabinet
+    Then the three left-shifted sleep marks ascend with a full logical pixel of cabinet clearance
 
   @compact_tv @selector_pixels
   Scenario: CrispSelectorPixelsKeepOneColumnGaps
     Given the canonical ScreenWake artwork masters
     When the native asset exporter runs
-    Then all native densities distinguish two left selectors from the inset screen border
+    Then all native densities show the same two left selectors separated from the inset screen border
 
   @tv_faces
   Scenario: TVScreenLeftEarsSleepRightNoErrorPunctuation

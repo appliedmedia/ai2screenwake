@@ -378,8 +378,11 @@ fn has_ink(image: &resvg::tiny_skia::Pixmap, columns: Range<u32>, rows: Range<u3
     })
 }
 
-fn antenna_offset(state: &str) -> f64 {
-    if state == "on" { -1.2 } else { 0.0 }
+const ANTENNA_MOUNT_X: f64 = 4.4;
+
+fn both_antenna_rays_visible(image: &resvg::tiny_skia::Pixmap) -> bool {
+    alpha_at(image, ANTENNA_MOUNT_X - 2.0, 5.3) > 64
+        && alpha_at(image, ANTENNA_MOUNT_X + 1.6, 4.7) > 64
 }
 
 #[then("Apple-decoded ICNS pixels match every source PNG within two channel levels")]
@@ -593,7 +596,7 @@ fn check_antenna_fit(world: &Artwork, state: &str, source: &str, sizes: &[u32]) 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[then("the complete antenna stroke and antialiasing stay above the cabinet interior")]
+#[then("all faces share the left antenna and its full stroke stays above the cabinet interior")]
 fn antenna_stays_above_interior(world: &mut Artwork) {
     let source = |state| {
         fs::read_to_string(world.root().join(format!(
@@ -605,21 +608,20 @@ fn antenna_stays_above_interior(world: &mut Artwork) {
     for (state, source) in [("off", &off), ("on", &on), ("error", &error)] {
         check_antenna_fit(world, state, source, &[24, 48, 96, 192]);
     }
-    assert_eq!(
-        antenna_raster(&off, 192).data(),
-        antenna_raster(&error, 192).data(),
-        "Off and Error share antenna geometry"
-    );
-    for (on, off) in antenna_line_points(&on)
-        .into_iter()
-        .zip(antenna_line_points(&off))
-    {
-        assert!(
-            (on.x - (off.x + antenna_offset("on") as f32)).abs() < 1e-5
-                && (on.y - off.y).abs() < 1e-5,
-            "On translates the same antenna rays left: On {on:?}, Off {off:?}"
-        );
+    for size in [24, 48, 96, 192] {
+        let reference = antenna_raster(&on, size);
+        for (state, source) in [("off", &off), ("error", &error)] {
+            assert!(
+                antenna_raster(source, size).data() == reference.data(),
+                "{state}/{size}: antenna must match the On antenna exactly"
+            );
+        }
     }
+    let [_, mount, _] = antenna_line_points(&on);
+    assert!(
+        (f64::from(mount.x) - ANTENNA_MOUNT_X).abs() < 1e-5,
+        "the shared antenna mount must move left to x={ANTENNA_MOUNT_X}, got {mount:?}"
+    );
 }
 
 #[then("all densities show lower short antenna rays without a horizontal base")]
@@ -639,14 +641,13 @@ fn check_short_rays(
     source: &str,
     sizes: &[u32],
 ) -> Result<(), String> {
-    let shift = antenna_offset(state);
     for &size in sizes {
         let image = raster(world, state, size);
         let scale = size as f32 / 24.0;
         let rays = antenna_raster(source, size);
-        if [4.0, 4.5, 7.5, 8.0]
+        if [-2.0, -1.5, 1.5, 2.0]
             .iter()
-            .any(|&x| alpha_at(&rays, x + shift, 7.5) >= 64)
+            .any(|&offset| alpha_at(&rays, ANTENNA_MOUNT_X + offset, 7.5) >= 64)
         {
             return Err(format!("{state}/{size}: horizontal antenna base"));
         }
@@ -658,7 +659,7 @@ fn check_short_rays(
             "{state}/{size}: antenna tips remain too high"
         );
         assert!(
-            alpha_at(&image, 4.0 + shift, 5.3) > 64 && alpha_at(&image, 7.6 + shift, 4.7) > 64,
+            both_antenna_rays_visible(&image),
             "{state}/{size}: both lowered rays remain visible"
         );
     }
@@ -779,7 +780,10 @@ fn reject_base_mutants(world: &mut Artwork) {
         .unwrap()
         .attribute("d")
         .unwrap();
-    for segment in ["M4 7.5H6", "M6 7.5H8"] {
+    for segment in [
+        format!("M{} 7.5H{ANTENNA_MOUNT_X}", ANTENNA_MOUNT_X - 2.0),
+        format!("M{ANTENNA_MOUNT_X} 7.5H{}", ANTENNA_MOUNT_X + 2.0),
+    ] {
         let mutant = source.replace(&format!("d=\"{data}\""), &format!("d=\"{data}{segment}\""));
         for size in [24, 48, 96, 192] {
             let result = check_short_rays(world, "off", &mutant, &[size]);
@@ -937,13 +941,44 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
     }
 }
 
-#[then("the three ascending sleep marks leave a full logical pixel above the cabinet")]
+#[then("the three left-shifted sleep marks ascend with a full logical pixel of cabinet clearance")]
 fn sleep_clearance(world: &mut Artwork) {
+    let source = fs::read(
+        world
+            .root()
+            .join("code/macos/ScreenWake/Resources/Artwork/menu-off.svg"),
+    )
+    .unwrap();
+    let tree = resvg::usvg::Tree::from_data(&source, &resvg::usvg::Options::default()).unwrap();
+    let resvg::usvg::Node::Group(marks) = tree.node_by_id("right-sleep-marks").unwrap() else {
+        panic!("the Off sleep marks must render as a group");
+    };
+    let positions: Vec<_> = marks
+        .children()
+        .iter()
+        .map(|glyph| glyph.abs_bounding_box().left())
+        .collect();
+    assert_eq!(
+        positions,
+        [11.5, 15.0, 19.0],
+        "all three sleep marks move one unit left together"
+    );
+
+    let glyph_columns = [(11, 14), (15, 18), (19, 23)];
+    let [(smallest_left, smallest_right), ..] = glyph_columns;
     for size in [24, 48, 96, 192] {
         let image = raster(world, "off", size);
         let scale = size / 24;
+        assert!(
+            (0..7 * scale)
+                .all(|y| (23 * scale..size).all(|x| image.pixel(x, y).unwrap().alpha() == 0)),
+            "off/{size}: left-shifted sleep marks leave a clear right margin"
+        );
         let bottom = (0..7 * scale)
-            .filter(|&y| (12 * scale..15 * scale).any(|x| image.pixel(x, y).unwrap().alpha() != 0))
+            .filter(|&y| {
+                (smallest_left * scale..smallest_right * scale)
+                    .any(|x| image.pixel(x, y).unwrap().alpha() != 0)
+            })
             .max()
             .expect("the smallest z visibly renders");
         let cabinet_top = (7 * scale..9 * scale)
@@ -954,7 +989,7 @@ fn sleep_clearance(world: &mut Artwork) {
             clear_rows >= scale,
             "off/{size}: smallest z needs {scale} fully transparent rows, got {clear_rows}"
         );
-        let centers: Vec<_> = [(12, 15), (16, 19), (20, 24)]
+        let centers: Vec<_> = glyph_columns
             .into_iter()
             .map(|(left, right)| {
                 (0..7 * scale)
@@ -1023,7 +1058,6 @@ fn tv_faces(world: &mut Artwork) {
             sx > x && sy > y && sx + sw < x + width && sy + sh < y + height,
             "the screen outline must sit distinctly inside the cabinet"
         );
-        let shift = antenna_offset(state);
         let outline_source = (state == "on").then(|| awake_eye_outline_source(&source));
         for size in [24, 48, 96, 192] {
             let image = raster(world, state, size);
@@ -1037,14 +1071,14 @@ fn tv_faces(world: &mut Artwork) {
                 "both ears belong at the upper left"
             );
             assert!(
-                alpha(4.0 + shift, 5.3) > 64 && alpha(7.6 + shift, 4.7) > 64,
+                both_antenna_rays_visible(&image),
                 "both distinct shortened left rabbit-ear strokes must actually render"
             );
             if let Some(source) = &outline_source {
                 let outlines = native_raster(source, size);
                 let scale = size / 24;
                 for y in 0..6 * scale {
-                    for x in 12 * scale..size {
+                    for x in 11 * scale..size {
                         assert_eq!(
                             image.pixel(x, y),
                             outlines.pixel(x, y),
@@ -1054,7 +1088,7 @@ fn tv_faces(world: &mut Artwork) {
                 }
             } else {
                 assert_eq!(
-                    has_ink(&image, 12..24, 0..6),
+                    has_ink(&image, 11..24, 0..6),
                     state == "off",
                     "only sleeping Off has upper-right Zzz"
                 );
@@ -1097,7 +1131,9 @@ fn tv_faces(world: &mut Artwork) {
     }
 }
 
-#[then("all native densities distinguish two left selectors from the inset screen border")]
+#[then(
+    "all native densities show the same two left selectors separated from the inset screen border"
+)]
 fn selector_dots(world: &mut Artwork) {
     world
         .result
@@ -1106,7 +1142,6 @@ fn selector_dots(world: &mut Artwork) {
         .as_ref()
         .expect("actual export");
     for state in ["off", "on", "error"] {
-        let lower_row = if state == "on" { 15 } else { 17 };
         for size in [24, 48, 96, 192] {
             let image = raster(world, state, size);
             let alpha = |x, y| alpha_at(&image, x, y);
@@ -1117,10 +1152,10 @@ fn selector_dots(world: &mut Artwork) {
                 .collect();
             for row in 10..20 {
                 for y in row * scale..(row + 1) * scale {
-                    if row != 12 && row != lower_row {
+                    if row != 12 && row != 15 {
                         assert!(
                             (2 * scale..3 * scale).all(|x| image.pixel(x, y).unwrap().alpha() == 0),
-                            "{state}/{size}: no selector outside rows 12 and {lower_row} (row {y})"
+                            "{state}/{size}: no selector outside rows 12 and 15 (row {y})"
                         );
                         continue;
                     }
