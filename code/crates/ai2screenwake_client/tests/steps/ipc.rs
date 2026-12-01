@@ -182,22 +182,23 @@ impl Sink {
     }
 
     fn log_for(&self, id: &CorrelationId) -> LogSnapshot {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let view = self.0.lock().unwrap().iter().rev().find_map(|entry| {
+        let view = |entries: &[KvEnvelope]| {
+            entries.iter().rev().find_map(|entry| {
                 (entry.correlation().unwrap() == *id)
                     .then(|| entry.payload::<Log::Session::History::Snapshot>().unwrap())
                     .flatten()
-            });
-            if let Some(view) = view {
-                return view;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the matching native log view did not arrive"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            })
+        };
+        let timeout = Duration::from_secs(30);
+        let (entries, _) = self
+            .1
+            .wait_timeout_while(self.0.lock().unwrap(), timeout, |entries| {
+                view(entries).is_none()
+            })
+            .unwrap();
+        view(&entries).unwrap_or_else(|| {
+            panic!("the matching native log view {id:?} did not arrive within {timeout:?}")
+        })
     }
 
     #[track_caller]

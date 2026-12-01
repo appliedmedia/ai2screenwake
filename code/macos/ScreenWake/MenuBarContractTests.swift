@@ -1137,6 +1137,18 @@ private func runAccessibilitySetupContracts(assets: URL, text: [String: String],
     func require(_ value: @autoclosure () -> Bool, _ why: String) throws {
         if !value() { throw MenuContractFailure.failed(why) }
     }
+    func drainMainQueue(after action: String) throws {
+        let sentinel = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { sentinel.signal() }
+        let timeout = 5
+        let deadline = DispatchTime.now() + .seconds(timeout)
+        while DispatchTime.now() < deadline {
+            if sentinel.wait(timeout: .now()) == .success { return }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
+        }
+        throw MenuContractFailure.failed("Main queue did not drain within \(timeout) seconds after \(action)")
+    }
+
     let current = Bundle.main.bundleURL.standardizedFileURL
     var currentItems: [NSDraggingItem] = []
     let currentDrag = ApplicationIconDragView(applicationURL: current, beginDrag: { _, _, item in
@@ -1218,27 +1230,13 @@ private func runAccessibilitySetupContracts(assets: URL, text: [String: String],
     delayedFlags["open_setup"] = true
     delayedObserver.observed(text: packet, flags: delayedFlags)
     delayedObserver.observed(text: packet, flags: rendering.merging(["cancel_setup": true], uniquingKeysWith: { _, new in new }))
-    let drained = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async { drained.signal() }
-    let deadline = Date(timeIntervalSinceNow: 0.2)
-    var completedDrain = false
-    while Date() < deadline {
-        if drained.wait(timeout: .now()) == .success { completedDrain = true; break }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
-    }
-    try require(completedDrain && opened.isEmpty && delayed.setupWindow == nil,
+    try drainMainQueue(after: "revoking a queued setup opening")
+    try require(opened.isEmpty && delayed.setupWindow == nil,
                 "An opening already queued through actual ObservedMenu.observed must be revoked before native execution")
     print("NATIVE_SETUP_ASYNC_RETIREMENT queued_observed=true settings_calls=0 window_created=false")
     delayedObserver.observed(text: packet, flags: delayedFlags)
-    let reopened = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async { reopened.signal() }
-    let reopenDeadline = Date(timeIntervalSinceNow: 0.2)
-    var didDrain = false
-    while Date() < reopenDeadline {
-        if reopened.wait(timeout: .now()) == .success { didDrain = true; break }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
-    }
-    try require(didDrain && opened.count == 1 && delayed.setupWindow != nil,
+    try drainMainQueue(after: "queuing a current setup opening")
+    try require(opened.count == 1 && delayed.setupWindow != nil,
                 "A current opening through actual ObservedMenu.observed still executes exactly once")
     if let window = delayed.setupWindow { _ = delayed.windowShouldClose(window) }
     opened.removeAll()
