@@ -42,11 +42,11 @@ Feature: Native artwork export
     When the native asset exporter runs
     Then all densities retain smaller paired left ears and equally weighted cabinet and screen borders
 
-  @artwork_polish
+  @artwork_polish @oversized_eyes
   Scenario: AwakeEyesAndSingleLineMouth
     Given the canonical ScreenWake artwork masters
     When the native asset exporter runs
-    Then the awake face has larger contained eyeballs with pupils and one continuous horizontal mouth
+    Then the oversized awake eyes cut through both top borders with distinct pupils and a straight mouth
 
   @artwork_polish
   Scenario: SmallestSleepMarkClearsCabinet
@@ -78,11 +78,13 @@ Feature: Native artwork export
     Then export fails with "<message>" and no published manifest
 
     Examples:
-      | defect     | message            |
-      | missing    | cannot read master |
-      | malformed  | invalid master     |
-      | external   | unsafe SVG element |
-      | dimensions | invalid artwork dimensions |
+      | defect        | message                                   |
+      | missing       | cannot read master                        |
+      | malformed     | invalid master                            |
+      | external      | unsafe SVG element                        |
+      | external mask | external SVG resources are forbidden      |
+      | wrong mask    | missing or unsupported mask resource      |
+      | dimensions    | invalid artwork dimensions                |
 
   Scenario: Changed source bytes invalidate old assets and require regeneration
     Given the canonical ScreenWake artwork masters
