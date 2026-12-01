@@ -577,6 +577,19 @@ fn check_antenna_fit(world: &Artwork, state: &str, source: &str, sizes: &[u32]) 
         let last_ray_row = (0..size)
             .rfind(|&y| (0..size).any(|x| rays.pixel(x, y).unwrap().alpha() != 0))
             .expect("both antenna rays must actually render");
+        for y in 0..first_interior_row {
+            for x in 0..size {
+                let ray = u16::from(rays.pixel(x, y).unwrap().alpha());
+                let background = u16::from(reference.pixel(x, y).unwrap().alpha());
+                let actual = u16::from(image.pixel(x, y).unwrap().alpha());
+                // Black ray ink only adds coverage not already occupied by the roof or eyes.
+                let expected = background + (ray * (255 - background) + 127) / 255;
+                assert_eq!(
+                    actual, expected,
+                    "{state}/{size}: exported antenna alpha at ({x}, {y}), ray {ray}, background {background}"
+                );
+            }
+        }
         let leaked_pixels = (first_interior_row..size)
             .flat_map(|y| (0..size).map(move |x| (x, y)))
             .filter(|&(x, y)| {
@@ -953,15 +966,22 @@ fn sleep_clearance(world: &mut Artwork) {
     let resvg::usvg::Node::Group(marks) = tree.node_by_id("right-sleep-marks").unwrap() else {
         panic!("the Off sleep marks must render as a group");
     };
-    let positions: Vec<_> = marks
+    let bounds: Vec<_> = marks
         .children()
         .iter()
-        .map(|glyph| glyph.abs_bounding_box().left())
+        .map(|glyph| {
+            let bounds = glyph.abs_bounding_box();
+            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+        })
         .collect();
     assert_eq!(
-        positions,
-        [11.5, 15.0, 19.0],
-        "all three sleep marks move one unit left together"
+        bounds,
+        [
+            [11.5, 3.5, 13.5, 5.5],
+            [15.0, 2.25, 17.5, 4.75],
+            [19.0, 1.0, 22.0, 4.0],
+        ],
+        "each left-shifted sleep mark keeps its [left, top, right, bottom] bounds"
     );
 
     let glyph_columns = [(11, 14), (15, 18), (19, 23)];

@@ -21,6 +21,8 @@ U10 direct-main authorization, AndrewC at `2026-11-30T19:10:48.851-08:00`: "Plea
 
 U10 requirements first failed on the delivered U9 artwork: the Off antenna did not match On, the Zzz had not moved and the lower Off knob was missing from row 15. The corrected working source passed 23 asset scenarios/83 steps in 9.73 external seconds, formatting, asset-test Clippy and export readback at 24/48/96/192 pixels.
 
+U10 pre-triad validation at `ee2ce7d1f0950b1581d348f40bc3353a46d3f52a` on Rust 1.98.0: foundation-only `cargo xtask sanity` passed 25 scenarios/83 steps in 1.158916 seconds, exit 0 (`1796094823194-24200`). The separate same-head `cargo xtask check` passed 411 scenarios and 42 AppKit groups in 205.57 external/205.321314 runner seconds, exit 0 (`1796094824612-24220`). Its asset family passed 23 scenarios in 8.04939 seconds. These receipts satisfy TRD 8.3 and 8.4 for the reviewed head, not the corrected head. See the [one triad and sole correction](<#u10-consumed-triad-and-sole-correction>).
+
 Historical U9 delivery authorization, AndrewC at `2026-11-30T17:16:16.568-08:00`: "Perfect! Go with that. Once you've updated you can check it all in to origin/main directly." It covered the approved On artwork and its exporter, tests and documentation. The verified direct push matched `43d9384`; its final signed build, foundation sanity and artwork spot checks passed. After readback the old app quit normally and the fresh mainline app `v2026.11.30 (1)` reported Off without error.
 
 U9 requirement-first run against `49f69bb`: `AwakeEyesAndSingleLineMouth` and `CrispSelectorPixelsKeepOneColumnGaps` both compiled and failed on the old 24-pixel export; the eyes did not rise above the cabinet and the lower knob was missing from row 15. Two scenarios and two intended failures, exit 101 in 7.54 seconds including compilation.
@@ -781,6 +783,18 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U10 consumed triad and sole correction
+
+The one triad reviewed `tv-face-alignment` at `ee2ce7d1f0950b1581d348f40bc3353a46d3f52a` against `43d9384`: ARCH `task_ddd28c796dcd`/`ctx_0ff0c54c2bab` (`msg_f192dd9ebf49`), QUALITY `task_3d0374dd170b`/`ctx_08018d7d098a` (`msg_9734aa6846dd`), and PROCESS `task_ecc364486287`/`ctx_ed7e59fa2bdc` (`msg_cd23251239bc`). Sole correction `task_4b72f2bd3b99`/`ctx_a98a61c52859` changes no approved SVG, exporter or runtime. The coordinator owns final build, sanity, spot checks, direct push and readback.
+
+* ARCH: No findings. All three faces share the farther-left antenna mount at (4.4, 7.25) and knobs at column 2, rows 12 and 15. The Off Zzz moved one logical pixel left with spacing and clearance intact. The On face and detailed app artwork stayed intact.
+* QUALITY-001/P3: `check_antenna_fit` compares actual PNG alpha above the cabinet interior with the isolated rays composited over the antenna-free roof and eye pixels, and still rejects interior leakage.
+* QUALITY-002/P3: `sleep_clearance` checks all four bounds of each Off glyph and retains the rendered ascent and cabinet-clearance checks.
+* QUALITY-003/P3: The native README says the menu image dimensions are unchanged, not the artwork pixels.
+* PROCESS-001/P3: The U10 ledger records the existing Rust 1.98.0 same-head foundation sanity, full check and asset family receipts. The full check was not repeated.
+
+Focused correction validation on Rust 1.98.0: `cargo fmt --all -- --check` and `cargo clippy --locked -p xtask --test assets` passed. `cargo test --locked -p xtask --test assets -- --concurrency 3 --color never` passed 23 scenarios/83 steps in 9.56 external/7.892828 runner seconds, exit 0. These are working-source results, not final-head validation.
 
 ### U9 consumed triad and sole correction
 
