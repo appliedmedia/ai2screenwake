@@ -22,11 +22,15 @@ U9 requirement-first run against `49f69bb`: `AwakeEyesAndSingleLineMouth` and `C
 
 U9 working-source asset validation: `cargo test --locked -p xtask --test assets -- --concurrency 3 --color never` passed 22 scenarios/79 steps, exit 0 in 8.84 external seconds. The 24/48/96/192-pixel exports have zero alpha where either top border would cross the eyes; the pupil and outline remain distinct. Two intermediate failures came from subpixel sampling of the 24-pixel gap, not from either top border appearing inside an eye. The corrected witness measures visible contrast at native density without moving the approved artwork.
 
+U9 historical pre-triad validation at `7a9a4c75b6981dc426f00dd4c22dde887e8ff7a9`: foundation-only `cargo xtask sanity` passed 25 scenarios/83 steps in 1.2142495 seconds, exit 0 (`1796088752448-71410`). The distinct, same-head `cargo xtask check` on Rust 1.98.0 passed 410 scenarios and 42 AppKit groups in 206.31 external/206.05 runner seconds, exit 0 (`1796088753936-71430`). Its affected asset family passed 22 scenarios/79 steps in 8.31 seconds. These are pre-triad receipts, not corrected-head validation or app launch proof.
+
+U9 earlier Rust 1.100 FFI attempts `1796088667868-68625` and `1796088703809-69642` exited 1 in 9.45 and 2.97 external seconds respectively. Both hit warning-denied deprecated `fetch_update` in unchanged `code/crates/ai2screenwake_client/src/ffi/shutdown.rs:53`; the second attempt selected Rust 1.98.0 for outer Cargo but nested Cargo still used Homebrew. Prepending the exact Rust 1.98.0 compiler bin to `PATH` fixed the toolchain selection without changing FFI code or lowering the gate.
+
 Completed U8 source/normal: Task `task_30b6e223c312`/Dispatch `ctx_037957483f1b` produced clean `7d0bc8754e80993ca0d30d144b741f81d6fc8678`, tree `21a2e0a55d79d0c902b4405801586308ce1acb2b`, from `87ac5e0cc42d4543018b729df820f9fb79a2392c`. The sole pre-triad `cargo xtask check` passed 408 scenarios/1,355 steps and 42 AppKit groups including 37 press routes, exit 0 in 198.32 external seconds. Receipt `target/check-evidence/1796073976262-33685-summary.json` identifies the signed worktree candidate `v2026.11.30 (2)`. The [one triad](<#u8-consumed-triad-and-sole-correction>) is complete with five findings and none from ARCH.
 
 Historical U8 fix owner: Task `task_78f25b673379`/Dispatch `ctx_77732cd3a1aa`, exact root `/Users/acoven/dev/ai2sw/workspaces/main/dismiss-open-menu`, branch `dismiss-open-menu`. Baseline `mod:c65+s85='copilot:gpt-5.6-terra:1M:xhigh'`; actual process arguments confirm `gpt-6.2-sol`, `long_context` and `max`, with numeric capacity unverified. That slot owned the one committed correction and its final build, sanity and version spot checks. The coordinator merged PR #15 under the scoped waiver.
 
-U8 external-review waiver: AndrewC at `2026-11-30T13:42:30-08:00`: "Do a triad review locally but nothing needed after those fixes, just push the branch to a PR and merge the pr. (Or can you merge the branch without a PR?)" Scope is only dismiss-open-menu's dismiss-only click, version spacing and five triad corrections. The one local triad is complete; after final HEAD validation the coordinator pushes, opens PR #15 and merges without a CodeRabbit trigger, external review or confirmation wait. Repository protections still apply; no direct main push is authorized.
+Historical U8 external-review waiver: AndrewC at `2026-11-30T13:42:30-08:00`: "Do a triad review locally but nothing needed after those fixes, just push the branch to a PR and merge the pr. (Or can you merge the branch without a PR?)" It covered only dismiss-open-menu's dismiss-only click, version spacing and five triad corrections. After the local triad and final HEAD validation, the coordinator merged PR #15 at `49f69bb` without a CodeRabbit trigger, external review or confirmation wait. The U8 waiver did not authorize a direct main push.
 
 Completed installer integration owner: Task `task_9975e606afc4`/Dispatch `ctx_490a663c8501`, historical root `/Users/acoven/dev/ai2sw/workspaces/main/installer-section-layout`, branch `installer-section-layout`, combined head `116f9c2cb02bc5fc2af1186383a454662fd44b23`, tree `ecc7b5afd15a1aa9bc1be9af1a3c895f5894f5a4`, stacked on then-validated mouse `146e57b`. Its four installer commits, focused/native/candidate work and one normal check completed: 398 scenarios/1,319 steps, 33 press routes plus five general/installer groups, 189.50 complete external seconds and own nineteen-payload `v2026.11.20(3)`. Immutable `target/installer-integration/result.json` is normal/pre-triad evidence, never this fix's final validation. The later merged mouse correction adds two routes without restoring press-time Toggle.
 
@@ -36,10 +40,10 @@ Completed installer source: Task `task_bcbe1d5bfdb8`/Dispatch `ctx_a9b58f728b10`
 
 * Mistake: AppKit closed the shown transient menu before status Down routing, allowing the same press to toggle on release or reopen on hold. The Rust version formatter omitted the space before the revision.
 * Correction: AndrewC: "FYI, when I click on the top icon when the drop down is showing JUST dismiss the drop down, DON'T cycle the top icon." Also: "Make the version display v2026.11.30 (1), not v2026.11.30(1)"
-* Corrective actions:
-  * `[_]` Land the native dismiss-only route and `DismissOpenStatusMenu`, retaining the next ordinary release Toggle and the large-TV preview action.
-  * `[_]` Land the canonical Rust format, `@daily_version` predecessor/stamp cases and `FrozenVersionFooter`; preserve the date-only and numeric plist fields.
-  * `[_]` Land the updated behavior and version contract in the root, native, build and MCP READMEs with the current U8 ledger.
+* Corrective actions landed in PR #15 at `49f69bb`:
+  * `[x]` Landed the native dismiss-only route and `DismissOpenStatusMenu`, retaining the next ordinary release Toggle and the large-TV preview action.
+  * `[x]` Landed the canonical Rust format, `@daily_version` predecessor/stamp cases and `FrozenVersionFooter`, preserving the date-only and numeric plist fields.
+  * `[x]` Landed the updated behavior and version contract in the root, native, build and MCP READMEs with the U8 ledger.
 * Regression evidence on `87ac5e0`: a real transient popover closed during own-queue dequeue both Off and On; unchanged production then emitted Toggle on short release and reopened on hold. The actual footer displayed `v2026.11.30(1)`; the suite failed the format requirement in six `@daily_version` scenarios. These are behavioral reds, not physical input or a release.
 
 ### 2026-11-20 INT-0022: Check Apple's small-icon decoding and the actual setup status
@@ -675,7 +679,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
 
 ## Task DAG and linked lanes
 
-U9 is the current batch: approved On artwork, actual template export checks, one local review, direct main delivery and a fresh mainline app launch. U8 source, normal check and [consumed triad](<#u8-consumed-triad-and-sole-correction>) are historical; PR #15 delivered the sole handling at merge `49f69bb`.
+U9 is the current batch: approved On artwork and actual template export checks. Its [one triad and sole correction](<#u9-consumed-triad-and-sole-correction>) precede the coordinator's committed-head final validation, direct main delivery and fresh mainline app launch, all still pending. U8 source, normal check and [consumed triad](<#u8-consumed-triad-and-sole-correction>) are historical; PR #15 delivered the sole handling at merge `49f69bb`.
 
 The `installer-section-layout` batch merged as PR #14 at `87ac5e0`. Its separate normal receipt is `target/installer-integration/result.json`, and sole handling `task_9759c6771bba`/`ctx_f868c36adf03` has its historical check in `target/polish-fix/result.json`. Its consumed triad findings follow.
 
@@ -772,6 +776,20 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U9 consumed triad and sole correction
+
+The one triad reviewed `ai2sw-awake-delivery` at `7a9a4c75b6981dc426f00dd4c22dde887e8ff7a9` against `49f69bb`: ARCH `task_561753f15534`/`ctx_61647f9edc6d` (`msg_505c3dcb7338`), QUALITY `task_a8bbe2502998`/`ctx_ad21d880aca3` (`msg_f096b6de8123`), and PROCESS `task_135527bf6d18`/`ctx_770bc14220c0` (`msg_133bb8ab43de`). Sole correction `task_d5abb50f3987`/`ctx_053074694537` maps all findings below without changing any SVG or runtime code. The coordinator owns final validation, delivery readback and app launch; none is claimed here.
+
+* ARCH-001/P3: The exporter rejects an ambiguous local mask ID, even when one match is a mask and the other is a different element. Before correction, the new duplicate-ID fixture unexpectedly published a manifest: 11 of 12 scenarios and 42 of 43 steps passed, Rust 1.98.0, exit 101 in 5.44 external seconds. The fixture uses no external resource.
+* ARCH-002/P3 and QUALITY/P2 (eye interiors): The mask clears every pixel between the rendered eye outlines through both top borders at all four densities, with visible pupils still separated from the outlines.
+* ARCH-003/P3 and QUALITY/P3 (Off/Error borders): Restore both faces' original raster weight and transparent-gap checks for the top cabinet and inset strokes. On still checks the bottom pair separately.
+* QUALITY/P3 (selector rows): Require exact selector pixels at 12 and 15 for On or 12 and 17 for Off and Error. The selector column must be transparent outside those two rows, including On's old row 17 and Off/Error's row 15.
+* QUALITY/P3 (mouth): Check the full span above and below the continuous straight line, allowing only the existing eye-outline pixels above it.
+* QUALITY/P3 (upper-right marks): Compare On's upper-right margin with the isolated eye outlines so stray ink between or beside the eyes fails. Preserve Off and Error's original check.
+* QUALITY/P3 (antenna): Compare the transformed On and Off ray points after the approved 1.2-pixel left translation, retaining the exact Off/Error raster comparison.
+* PROCESS-001/P3: The U9 ledger records both failed Rust 1.100 FFI attempts and the separate Rust 1.98.0 same-head foundation sanity, full check and affected asset results, none credited to this correction.
+* PROCESS-002/P3: The U8 waiver and INT-0023 now name merged PR #15 at `49f69bb`; all three landed corrective actions are checked.
 
 ### U8 consumed triad and sole correction
 
@@ -1148,7 +1166,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
-* U9 takes priority. Complete local review and validation, deliver directly to main, then quit the old app and rebuild and launch from the confirmed mainline commit. The NW arrow plus line, `AI2ScreenWake.app` naming, automatic grant/restart recovery and real corner witness are outside this batch. The lid-close helper was declined.
+* U9 takes priority. After the [sole local correction](<#u9-consumed-triad-and-sole-correction>), the coordinator owns committed-head final validation and direct main delivery, then quit, rebuild and launch from the confirmed mainline commit. The NW arrow plus line, `AI2ScreenWake.app` naming, automatic grant/restart recovery and real corner witness are outside this batch. The lid-close helper was declined.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused/unimplemented/unverified. U6 and U7 source merged in PR #14; live panel/drag/grant/filter efficacy and physical acceptance remain separate. Basic assertions/veto remain independent of optional corners, with no ordinary notice. No worker live app, Settings/TCC/input/saver operation occurs, and a local candidate is neither release nor user confirmation.

@@ -4,6 +4,7 @@
 use cucumber::{World, given, then, when};
 use std::{
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
@@ -231,6 +232,14 @@ fn defect(world: &mut Artwork, kind: String) {
             );
             fs::write(path, xml).unwrap();
         }
+        "ambiguous mask" => {
+            let xml = fs::read_to_string(&path).unwrap().replacen(
+                "</defs>",
+                r#"<rect id="awake-eye-cutouts" width="1" height="1"/></defs>"#,
+                1,
+            );
+            fs::write(path, xml).unwrap();
+        }
         "dimensions" => {
             let xml = fs::read_to_string(&path)
                 .unwrap()
@@ -361,6 +370,14 @@ fn alpha_at(image: &resvg::tiny_skia::Pixmap, x: f64, y: f64) -> u8 {
         .alpha()
 }
 
+fn has_ink(image: &resvg::tiny_skia::Pixmap, columns: Range<u32>, rows: Range<u32>) -> bool {
+    let scale = image.width() / 24;
+    (rows.start * scale..rows.end * scale).any(|y| {
+        (columns.start * scale..columns.end * scale)
+            .any(|x| image.pixel(x, y).unwrap().alpha() > 64)
+    })
+}
+
 fn antenna_offset(state: &str) -> f64 {
     if state == "on" { -1.2 } else { 0.0 }
 }
@@ -484,11 +501,16 @@ fn effective_stroke(node: roxmltree::Node<'_, '_>) -> f64 {
         .unwrap()
 }
 
-fn antenna_raster(source: &str, size: u32) -> resvg::tiny_skia::Pixmap {
-    let tree = resvg::usvg::Tree::from_str(source, &resvg::usvg::Options::default()).unwrap();
+fn antenna_path(tree: &resvg::usvg::Tree) -> &resvg::usvg::Path {
     let resvg::usvg::Node::Path(path) = tree.node_by_id("left-rabbit-ears").unwrap() else {
         panic!("the antenna must be a stroked path");
     };
+    path
+}
+
+fn antenna_raster(source: &str, size: u32) -> resvg::tiny_skia::Pixmap {
+    let tree = resvg::usvg::Tree::from_str(source, &resvg::usvg::Options::default()).unwrap();
+    let path = antenna_path(&tree);
     let mut image = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
     let scale = size as f32 / tree.size().width();
     image.stroke_path(
@@ -499,6 +521,27 @@ fn antenna_raster(source: &str, size: u32) -> resvg::tiny_skia::Pixmap {
         None,
     );
     image
+}
+
+fn antenna_line_points(source: &str) -> [resvg::tiny_skia::Point; 3] {
+    use resvg::tiny_skia::PathSegment::{LineTo, MoveTo};
+
+    let tree = resvg::usvg::Tree::from_str(source, &resvg::usvg::Options::default()).unwrap();
+    let path = antenna_path(&tree);
+    let mut segments = path.data().segments();
+    let (Some(MoveTo(left)), Some(LineTo(mount)), Some(LineTo(right)), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        panic!("the antenna must have two straight rays meeting at one mount");
+    };
+    let mut points = [left, mount, right];
+    for point in &mut points {
+        path.abs_transform().map_point(point);
+    }
+    points
 }
 
 fn check_antenna_fit(world: &Artwork, state: &str, source: &str, sizes: &[u32]) {
@@ -552,26 +595,30 @@ fn check_antenna_fit(world: &Artwork, state: &str, source: &str, sizes: &[u32]) 
 
 #[then("the complete antenna stroke and antialiasing stay above the cabinet interior")]
 fn antenna_stays_above_interior(world: &mut Artwork) {
-    let mut shared_antenna = None;
-    for state in ["off", "on", "error"] {
-        let source = fs::read_to_string(world.root().join(format!(
+    let source = |state| {
+        fs::read_to_string(world.root().join(format!(
             "code/macos/ScreenWake/Resources/Artwork/menu-{state}.svg"
         )))
-        .unwrap();
-        check_antenna_fit(world, state, &source, &[24, 48, 96, 192]);
-        if state == "on" {
-            continue;
-        }
-        let antenna = antenna_raster(&source, 192);
-        if let Some(shared) = &shared_antenna {
-            assert_eq!(
-                antenna.data(),
-                shared,
-                "Off and Error share antenna geometry"
-            );
-        } else {
-            shared_antenna = Some(antenna.data().to_vec());
-        }
+        .unwrap()
+    };
+    let [off, on, error] = ["off", "on", "error"].map(source);
+    for (state, source) in [("off", &off), ("on", &on), ("error", &error)] {
+        check_antenna_fit(world, state, source, &[24, 48, 96, 192]);
+    }
+    assert_eq!(
+        antenna_raster(&off, 192).data(),
+        antenna_raster(&error, 192).data(),
+        "Off and Error share antenna geometry"
+    );
+    for (on, off) in antenna_line_points(&on)
+        .into_iter()
+        .zip(antenna_line_points(&off))
+    {
+        assert!(
+            (on.x - (off.x + antenna_offset("on") as f32)).abs() < 1e-5
+                && (on.y - off.y).abs() < 1e-5,
+            "On translates the same antenna rays left: On {on:?}, Off {off:?}"
+        );
     }
 }
 
@@ -625,9 +672,7 @@ fn transformed_antenna_source(source: &str, ancestor: bool) -> String {
         .find(|node| node.attribute("id") == Some("left-rabbit-ears"))
         .unwrap();
     let tree = resvg::usvg::Tree::from_str(source, &resvg::usvg::Options::default()).unwrap();
-    let resvg::usvg::Node::Path(path) = tree.node_by_id("left-rabbit-ears").unwrap() else {
-        panic!("the antenna must be a stroked path");
-    };
+    let path = antenna_path(&tree);
     let shifted: String = path
         .data()
         .segments()
@@ -666,6 +711,27 @@ fn native_raster(source: &str, size: u32) -> resvg::tiny_skia::Pixmap {
         &mut pixels.as_mut(),
     );
     pixels
+}
+
+fn awake_eye_outline_source(source: &str) -> String {
+    let document = roxmltree::Document::parse(source).unwrap();
+    let outlines = document
+        .root_element()
+        .children()
+        .find(|node| node.attribute("id") == Some("wide-open-eyes"))
+        .expect("the On mask reference needs two visible eye outlines");
+    let shapes: Vec<_> = outlines
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .collect();
+    assert!(
+        shapes.len() == 2 && shapes.iter().all(|node| node.has_tag_name("ellipse")),
+        "only the two eye outlines may contribute to the reference raster"
+    );
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{}</svg>"#,
+        &source[outlines.range()]
+    )
 }
 
 #[then("equivalent transformed antenna geometry passes the real raster requirements")]
@@ -776,15 +842,18 @@ fn compact_ears_and_borders(world: &mut Artwork) {
                     .map(|y| u32::from(image.pixel(13 * scale, y).unwrap().alpha()))
                     .sum()
             };
-            let outer = column_ink(22, 23);
-            let inner = column_ink(20, 21);
+            let (outer, inner, gap) = if state == "on" {
+                (column_ink(22, 23), column_ink(20, 21), 21)
+            } else {
+                (column_ink(6, 9), column_ink(9, 11), 8)
+            };
             if outer.abs_diff(inner) > 2 {
                 failures.push(format!(
                     "{state}/{size}: rendered border ink {outer} != {inner}"
                 ));
             }
             assert!(outer > 0 && inner > 0);
-            if image.pixel(13 * scale, 21 * scale).unwrap().alpha() != 0 {
+            if image.pixel(13 * scale, gap * scale).unwrap().alpha() != 0 {
                 failures.push(format!(
                     "{state}/{size}: cabinet and inset need transparent separation"
                 ));
@@ -799,8 +868,16 @@ fn compact_ears_and_borders(world: &mut Artwork) {
     "the oversized awake eyes cut through both top borders with distinct pupils and a straight mouth"
 )]
 fn awake_eyes_and_mouth(world: &mut Artwork) {
+    let source = fs::read_to_string(
+        world
+            .root()
+            .join("code/macos/ScreenWake/Resources/Artwork/menu-on.svg"),
+    )
+    .unwrap();
+    let outline_source = awake_eye_outline_source(&source);
     for size in [24, 48, 96, 192] {
         let image = raster(world, "on", size);
+        let outlines = native_raster(&outline_source, size);
         let scale = size / 24;
         let at = |x, y| alpha_at(&image, x, y);
         for cx in [9.1, 16.5] {
@@ -808,12 +885,24 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
                 at(cx, 5.4) > 64,
                 "on/{size}: eye at {cx} rises above the cabinet"
             );
-            for y in [7.5, 9.5] {
-                assert_eq!(
-                    at(cx, y),
-                    0,
-                    "on/{size}: eye at {cx} cuts through the top border at {y}"
-                );
+            let center = (cx * f64::from(scale)) as u32;
+            for row in [7, 9] {
+                for y in row * scale..(row + 1) * scale {
+                    let outline_ink = |x| outlines.pixel(x, y).unwrap().alpha() != 0;
+                    let left = (0..center)
+                        .rfind(|&x| outline_ink(x))
+                        .expect("visible left eye edge");
+                    let right = (center + 1..size)
+                        .find(|&x| outline_ink(x))
+                        .expect("visible right eye edge");
+                    for x in left + 1..right {
+                        assert_eq!(
+                            image.pixel(x, y).unwrap().alpha(),
+                            0,
+                            "on/{size}: eye at {cx} must clear border ink at ({x}, {y})"
+                        );
+                    }
+                }
             }
             let pupil = at(cx, 11.5);
             assert!(pupil >= 192, "on/{size}: each pupil remains visible");
@@ -831,11 +920,20 @@ fn awake_eyes_and_mouth(world: &mut Artwork) {
             "on/{size}: the eyes do not erase the entire cabinet top"
         );
         for x in 10 * scale..17 * scale {
-            let x = f64::from(x) / f64::from(scale);
-            assert!(at(x, 18.5) > 64, "on/{size}: mouth stays continuous");
-            assert_eq!(at(x, 19.5), 0, "on/{size}: mouth has no lower box edge");
+            let mouth_row = (18.5 * f64::from(scale)) as u32;
+            assert!(
+                image.pixel(x, mouth_row).unwrap().alpha() > 64,
+                "on/{size}: mouth stays continuous at x={x}"
+            );
+            // The eye tips can occupy part of the row above the straight mouth.
+            for y in (17 * scale..18 * scale).chain(19 * scale..20 * scale) {
+                assert_eq!(
+                    image.pixel(x, y),
+                    outlines.pixel(x, y),
+                    "on/{size}: boxed mouth ink at ({x}, {y})"
+                );
+            }
         }
-        assert_eq!(at(13.0, 17.5), 0, "on/{size}: mouth has no upper box edge");
     }
 }
 
@@ -926,6 +1024,7 @@ fn tv_faces(world: &mut Artwork) {
             "the screen outline must sit distinctly inside the cabinet"
         );
         let shift = antenna_offset(state);
+        let outline_source = (state == "on").then(|| awake_eye_outline_source(&source));
         for size in [24, 48, 96, 192] {
             let image = raster(world, state, size);
             let alpha = |x, y| alpha_at(&image, x, y);
@@ -933,26 +1032,33 @@ fn tv_faces(world: &mut Artwork) {
                 alpha(sx, 18.0) > 64,
                 "{state} at {size}px must visibly render the inset screen independently of its outer cabinet"
             );
-            let ink = |left, right, bottom| {
-                (0..size * bottom / 24)
-                    .flat_map(|y| (left * size / 24..right * size / 24).map(move |x| (x, y)))
-                    .any(|(x, y)| image.pixel(x, y).unwrap().alpha() > 64)
-            };
-            assert!(ink(0, 11, 6), "both ears belong at the upper left");
+            assert!(
+                has_ink(&image, 0..11, 0..6),
+                "both ears belong at the upper left"
+            );
             assert!(
                 alpha(4.0 + shift, 5.3) > 64 && alpha(7.6 + shift, 4.7) > 64,
                 "both distinct shortened left rabbit-ear strokes must actually render"
             );
-            let has_sleep_marks = if state == "on" {
-                ink(12, 24, 4) || ink(21, 24, 6)
+            if let Some(source) = &outline_source {
+                let outlines = native_raster(source, size);
+                let scale = size / 24;
+                for y in 0..6 * scale {
+                    for x in 12 * scale..size {
+                        assert_eq!(
+                            image.pixel(x, y),
+                            outlines.pixel(x, y),
+                            "on/{size}: only eye outlines belong in the upper right at ({x}, {y})"
+                        );
+                    }
+                }
             } else {
-                ink(12, 24, 6)
-            };
-            assert_eq!(
-                has_sleep_marks,
-                state == "off",
-                "only sleeping Off has upper-right Zzz"
-            );
+                assert_eq!(
+                    has_ink(&image, 12..24, 0..6),
+                    state == "off",
+                    "only sleeping Off has upper-right Zzz"
+                );
+            }
             if size >= 96 {
                 match state {
                     "off" => {
@@ -1005,14 +1111,21 @@ fn selector_dots(world: &mut Artwork) {
             let image = raster(world, state, size);
             let alpha = |x, y| alpha_at(&image, x, y);
             let scale = size / 24;
-            for row in [12, lower_row] {
+            let expected: Vec<_> = [255, 0, 255, 0, 255]
+                .into_iter()
+                .flat_map(|alpha| std::iter::repeat_n(alpha, scale as usize))
+                .collect();
+            for row in 10..20 {
                 for y in row * scale..(row + 1) * scale {
+                    if row != 12 && row != lower_row {
+                        assert!(
+                            (2 * scale..3 * scale).all(|x| image.pixel(x, y).unwrap().alpha() == 0),
+                            "{state}/{size}: no selector outside rows 12 and {lower_row} (row {y})"
+                        );
+                        continue;
+                    }
                     let columns: Vec<_> = (0..5 * scale)
                         .map(|x| image.pixel(x, y).unwrap().alpha())
-                        .collect();
-                    let expected: Vec<_> = [255, 0, 255, 0, 255]
-                        .into_iter()
-                        .flat_map(|alpha| std::iter::repeat_n(alpha, scale as usize))
                         .collect();
                     println!("SELECTOR_PIXELS {state}/{size} row={y} alpha={columns:?}");
                     assert_eq!(
@@ -1021,11 +1134,6 @@ fn selector_dots(world: &mut Artwork) {
                     );
                 }
             }
-            assert_eq!(
-                alpha(2.0, 14.0),
-                0,
-                "{state}/{size}: separate dots cannot be the old continuous screen border"
-            );
             assert!(
                 alpha(4.0, 15.0) > 64,
                 "{state}/{size}: moved screen border remains visible"
@@ -1035,25 +1143,10 @@ fn selector_dots(world: &mut Artwork) {
                 0,
                 "{state}/{size}: controls and screen retain clear negative space"
             );
-            let selector_runs = (10 * size / 24..20 * size / 24)
-                .map(|y| image.pixel(2 * size / 24, y).unwrap().alpha() > 64)
-                .fold((0, false), |(runs, previous), ink| {
-                    (runs + usize::from(ink && !previous), ink)
-                })
-                .0;
-            assert_eq!(
-                selector_runs, 2,
-                "{state}/{size}: exactly two isolated controls"
-            );
-            let region_ink = |left: u32, right: u32, top: u32, bottom: u32| {
-                (top * size / 24..bottom * size / 24)
-                    .flat_map(|y| (left * size / 24..right * size / 24).map(move |x| (x, y)))
-                    .any(|(x, y)| image.pixel(x, y).unwrap().alpha() > 64)
-            };
             assert!(
-                region_ink(7, 11, 11, 16)
-                    && region_ink(15, 19, 11, 16)
-                    && region_ink(9, 17, 17, 20),
+                has_ink(&image, 7..11, 11..16)
+                    && has_ink(&image, 15..19, 11..16)
+                    && has_ink(&image, 9..17, 17..20),
                 "{state}/{size}: both eyes and the mouth remain legible inside the inset"
             );
         }

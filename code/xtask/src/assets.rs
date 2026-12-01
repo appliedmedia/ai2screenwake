@@ -291,20 +291,33 @@ fn parse_svg(bytes: &[u8], size: u32) -> Result<usvg::Tree> {
             if attribute.namespace().is_some() || !attributes.contains(&attribute.name()) {
                 return Err(format!("unsafe SVG attribute: {}", attribute.name()).into());
             }
-            if attribute.name() == "mask" || attribute.value().contains("url(") {
+            let is_mask = attribute.name() == "mask";
+            if is_mask || attribute.value().contains("url(") {
                 let id = attribute
                     .value()
                     .strip_prefix("url(#")
                     .and_then(|value| value.strip_suffix(')'))
                     .ok_or("external SVG resources are forbidden")?;
-                let (tag, resource) = if attribute.name() == "mask" {
+                let (tag, resource) = if is_mask {
                     ("mask", "mask")
                 } else {
                     ("linearGradient", "paint")
                 };
-                if !xml.descendants().any(|candidate| {
-                    candidate.attribute("id") == Some(id) && candidate.tag_name().name() == tag
-                }) {
+                let mut candidates = xml
+                    .descendants()
+                    .filter(|candidate| candidate.attribute("id") == Some(id));
+                let supported = if is_mask {
+                    let target = candidates.next();
+                    if candidates.next().is_some() {
+                        return Err(
+                            format!("SVG references an ambiguous mask resource: #{id}").into()
+                        );
+                    }
+                    target.is_some_and(|candidate| candidate.has_tag_name(tag))
+                } else {
+                    candidates.any(|candidate| candidate.has_tag_name(tag))
+                };
+                if !supported {
                     return Err(format!(
                         "SVG references a missing or unsupported {resource} resource"
                     )

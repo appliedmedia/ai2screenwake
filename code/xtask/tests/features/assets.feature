@@ -78,13 +78,14 @@ Feature: Native artwork export
     Then export fails with "<message>" and no published manifest
 
     Examples:
-      | defect        | message                                   |
-      | missing       | cannot read master                        |
-      | malformed     | invalid master                            |
-      | external      | unsafe SVG element                        |
-      | external mask | external SVG resources are forbidden      |
-      | wrong mask    | missing or unsupported mask resource      |
-      | dimensions    | invalid artwork dimensions                |
+      | defect         | message                              |
+      | missing        | cannot read master                   |
+      | malformed      | invalid master                       |
+      | external       | unsafe SVG element                   |
+      | external mask  | external SVG resources are forbidden |
+      | wrong mask     | missing or unsupported mask resource |
+      | ambiguous mask | ambiguous mask resource              |
+      | dimensions     | invalid artwork dimensions           |
 
   Scenario: Changed source bytes invalidate old assets and require regeneration
     Given the canonical ScreenWake artwork masters
