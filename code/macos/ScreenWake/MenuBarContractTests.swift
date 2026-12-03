@@ -5,6 +5,15 @@ import Darwin
 
 @MainActor
 final class MenuContractApplication: StatusApplication {
+    private final class TrackingRelease {
+        let windowNumber: Int
+        var dequeued = false
+        var waitedAgain = false
+
+        init(windowNumber: Int) { self.windowNumber = windowNumber }
+    }
+
+    private var trackingRelease: TrackingRelease?
     var deliveredKeys: [NSEvent] = []
     var dequeuedKeys: [NSEvent] = []
     var keyDequeuesAtMouseUp: [Int] = []
@@ -12,13 +21,28 @@ final class MenuContractApplication: StatusApplication {
     var keyDeliveryBoundary: ((NSEvent) -> Void)?
     var lastMouseUp: NSEvent?
 
+    func observeTrackingRelease(in windowNumber: Int, _ track: () -> Void) -> (dequeued: Bool, waitedAgain: Bool) {
+        let release = TrackingRelease(windowNumber: windowNumber)
+        trackingRelease = release
+        defer { trackingRelease = nil }
+        track()
+        return (release.dequeued, release.waitedAgain)
+    }
+
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
                             inMode mode: RunLoop.Mode, dequeue flag: Bool) -> NSEvent? {
+        // A nil or distant-past deadline polls the queue without waiting.
+        if let release = trackingRelease, release.dequeued, let expiration, expiration > .distantPast {
+            release.waitedAgain = true
+        }
         let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: flag)
         if flag, let event, event.type == .keyDown { dequeuedKeys.append(event) }
         if flag, let event, event.type == .leftMouseUp {
             keyDequeuesAtMouseUp.append(dequeuedKeys.count)
             lastMouseUp = event
+            if let release = trackingRelease, event.windowNumber == release.windowNumber {
+                release.dequeued = true
+            }
             mouseUpBoundary?(event)
         }
         return event
@@ -501,9 +525,17 @@ func runMenuBarContracts(assets: URL) throws {
         if tracking || forwarded {
             try require(routeWindow.contentView?.hitTest(down.locationInWindow) === routeView.button,
                         "The native event must hit the actual status button")
-            routeView.button.mouseDown(with: down)
+            let trackingRelease = nativeApplication.observeTrackingRelease(in: routeWindow.windowNumber) {
+                routeView.button.mouseDown(with: down)
+            }
             try require(ProcessInfo.processInfo.systemUptime - sent < 5.0,
                         "Inherited native tracking must return after its own queued release")
+            if !trackingRelease.dequeued {
+                nativeFailures.append("Inherited native tracking did not dequeue its own queued release in \(name)")
+            }
+            if trackingRelease.waitedAgain {
+                nativeFailures.append("Inherited native tracking requested a blocking event wait after its queued release in \(name)")
+            }
         } else {
             NSApplication.shared.sendEvent(down)
             if !realMouseUp { NSApplication.shared.sendEvent(try dequeueOwn(syntheticUp)) }
