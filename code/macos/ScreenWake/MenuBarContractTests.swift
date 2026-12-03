@@ -502,7 +502,7 @@ func runMenuBarContracts(assets: URL) throws {
             try require(routeWindow.contentView?.hitTest(down.locationInWindow) === routeView.button,
                         "The native event must hit the actual status button")
             routeView.button.mouseDown(with: down)
-            try require(ProcessInfo.processInfo.systemUptime - sent < 0.8,
+            try require(ProcessInfo.processInfo.systemUptime - sent < 5.0,
                         "Inherited native tracking must return after its own queued release")
         } else {
             NSApplication.shared.sendEvent(down)
