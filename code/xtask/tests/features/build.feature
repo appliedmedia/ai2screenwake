@@ -68,10 +68,10 @@ Feature: Canonical native application build
       | foreign  |
 
   @app_naming
-  Scenario: The renamed application publishes only its paired executable and preview resources
-    Given an isolated build directory with a previous application
-    When the complete AI2ScreenWake.app is published
-    Then only the canonical AI2ScreenWake.app contains the paired executable and preview resources
+  Scenario: The renamed application starts its own revision history without replacing the old application
+    Given a signed same-day application at the old bundle path
+    When the complete AI2ScreenWake.app is staged and published
+    Then the old bundle is unchanged and only the new bundle receives revision one and the complete payload
 
   Scenario: Unsupported configurations fail before compilation
     When the build command requests the debug profile

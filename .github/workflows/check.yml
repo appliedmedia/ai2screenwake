@@ -29,6 +29,6 @@ jobs:
           retention-days: 14
           path: |
             target/check-evidence/
-            target/screenwake/build-evidence/
-            target/screenwake/assets-evidence/
+            target/ai2sw/build-evidence/
+            target/ai2sw/assets-evidence/
 # end check.yml

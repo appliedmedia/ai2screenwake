@@ -847,6 +847,17 @@ fn verify_previous(root: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Prepare the staging bundle with the same basename as the published app.
+pub(crate) fn stage_bundle(staging: &Path) -> Result<PathBuf> {
+    let basename = Path::new(TARGET)
+        .file_name()
+        .expect("canonical app target has a basename");
+    let bundle = staging.join(basename);
+    fs::create_dir_all(bundle.join("Contents/MacOS"))?;
+    fs::create_dir_all(bundle.join("Contents/Resources"))?;
+    Ok(bundle)
+}
+
 /// Atomically exchange complete directories on macOS, never exposing a partial app.
 pub(crate) fn publish(root: &Path, staged: &Path) -> Result<()> {
     safe_path(
@@ -1142,9 +1153,7 @@ pub(crate) fn run(root: &Path, sha: &str, attempt: &str) -> Result<usize> {
     let staging = tempfile::Builder::new()
         .prefix(".bundle-stage-")
         .tempdir_in(safe_path(root, "target/ai2sw")?)?;
-    let bundle = staging.path().join("AI2ScreenWake.app");
-    fs::create_dir_all(bundle.join("Contents/MacOS"))?;
-    fs::create_dir_all(bundle.join("Contents/Resources"))?;
+    let bundle = stage_bundle(staging.path())?;
     let executable = bundle.join("Contents/MacOS/ai2sw");
     let contracts = safe_path(root, "target/ai2sw/contracts/ScreenWakeContracts")?;
     fs::create_dir_all(contracts.parent().ok_or("missing contract target parent")?)?;

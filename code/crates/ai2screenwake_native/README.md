@@ -2,7 +2,7 @@
 
 # Native macOS boundary
 
-The user-facing assertion reason is `AI2ScreenWake explicit idle protection`. This display correction changes neither IOKit resource types/ownership nor bundle ID `com.appliedmedia.ScreenWake`, native LaunchServices validation or the `ai2screenwake-<login-session>` private directory. Launch opens the selected bundle URL, normally `AI2ScreenWake.app`, without assuming its basename.
+The user-facing assertion reason is `AI2ScreenWake explicit idle protection`. This display correction changes neither IOKit resource types/ownership nor bundle ID `com.appliedmedia.ScreenWake`, native LaunchServices validation or the `ai2screenwake-<login-session>` private directory. Launch opens the selected bundle URL, normally the [canonical `AI2ScreenWake.app`](<../../xtask/README.md#native-application-build>), without assuming its basename.
 
 `src/contracts.rs` remains the frozen injected boundary:
 

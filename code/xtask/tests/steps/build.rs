@@ -69,24 +69,28 @@ impl Bundle {
     }
 }
 
-#[given("an isolated build directory with a previous application")]
-fn fixture(world: &mut Bundle) {
+fn isolated_build(world: &mut Bundle) {
     let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/build-scenarios");
     fs::create_dir_all(&parent).unwrap();
     let fixture = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
-    let destination = fixture.path().join(build::TARGET);
-    fs::create_dir_all(&destination).unwrap();
-    fs::write(
-        destination.join("previous-artifact"),
-        b"previous complete output",
-    )
-    .unwrap();
     fs::write(
         fixture.path().join("unrelated-output"),
         b"unique user output",
     )
     .unwrap();
     world.fixture = Some(fixture);
+}
+
+#[given("an isolated build directory with a previous application")]
+fn fixture(world: &mut Bundle) {
+    isolated_build(world);
+    let destination = world.root().join(build::TARGET);
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(
+        destination.join("previous-artifact"),
+        b"previous complete output",
+    )
+    .unwrap();
 }
 
 #[when("the build command requests the debug profile")]
@@ -184,7 +188,13 @@ fn sign_fixture(app: &Path) {
     }
 }
 
-fn version_fixture(root: &Path, app: &Path, version: &build::version::BuildVersion, stamp: String) {
+fn version_fixture(
+    root: &Path,
+    app: &Path,
+    target: &str,
+    version: &build::version::BuildVersion,
+    stamp: String,
+) {
     let plist = fs::read_to_string(app.join("Contents/Info.plist"))
         .unwrap()
         .replace(
@@ -202,6 +212,7 @@ fn version_fixture(root: &Path, app: &Path, version: &build::version::BuildVersi
     let provenance_path = app.join("Contents/Resources/build-provenance.json");
     let mut provenance: serde_json::Value =
         serde_json::from_slice(&fs::read(&provenance_path).unwrap()).unwrap();
+    provenance["target"] = serde_json::json!(target);
     provenance["build_version"] = serde_json::to_value(version).unwrap();
     provenance["build_stamp"] = serde_json::json!(stamp);
     let payload: Vec<_> = build::bundle_paths()
@@ -255,7 +266,7 @@ fn published_version(world: &mut Bundle, previous: String) {
             }
             _ => panic!("unknown fixture stamp style: {stamp_style}"),
         };
-        version_fixture(world.root(), &app, &version, stamp);
+        version_fixture(world.root(), &app, build::TARGET, &version, stamp);
     }
     world.previous_files = Some(fixture_files(&app));
 }
@@ -355,6 +366,7 @@ fn publish_version(world: &mut Bundle) {
     version_fixture(
         world.root(),
         &staged,
+        build::TARGET,
         &version,
         version.stamp("owned-test-fixture"),
     );
@@ -516,60 +528,111 @@ fn preserved_refused(world: &mut Bundle) {
     );
 }
 
-#[when("the complete AI2ScreenWake.app is published")]
+const OLD_APP_TARGET: &str = "target/ai2sw/ai2sw.app";
+const NAMING_DATE: &str = "2026.11.18";
+
+#[given("a signed same-day application at the old bundle path")]
+fn old_named_app(world: &mut Bundle) {
+    isolated_build(world);
+    let old = world.root().join(OLD_APP_TARGET);
+    let version = build::version::BuildVersion {
+        date: NAMING_DATE.into(),
+        revision: 3,
+    };
+    fixture_app(world.root(), &old, false, false);
+    version_fixture(
+        world.root(),
+        &old,
+        OLD_APP_TARGET,
+        &version,
+        version.stamp("owned-test-fixture"),
+    );
+    world.previous_files = Some(fixture_files(&old));
+}
+
+#[when("the complete AI2ScreenWake.app is staged and published")]
 fn renamed_publish(world: &mut Bundle) {
-    fs::remove_file(world.root().join(build::TARGET).join("previous-artifact")).unwrap();
-    fs::remove_dir(world.root().join(build::TARGET)).unwrap();
-    let staged = world.root().join("staging/AI2ScreenWake.app");
-    for path in [
-        "Contents/Info.plist",
-        "Contents/MacOS/ai2sw",
-        "Contents/MacOS/ai2screenwake-mcp",
-        "Contents/Resources/build-provenance.json",
-        "Contents/Resources/LICENSE.txt",
-        "Contents/_CodeSignature/CodeResources",
-        "Contents/Resources/app.icns",
-        "Contents/Resources/menu-off.png",
-        "Contents/Resources/menu-off@2x.png",
-        "Contents/Resources/menu-on.png",
-        "Contents/Resources/menu-on@2x.png",
-        "Contents/Resources/menu-error.png",
-        "Contents/Resources/menu-error@2x.png",
-        "Contents/Resources/preview-off.png",
-        "Contents/Resources/preview-off@2x.png",
-        "Contents/Resources/preview-on.png",
-        "Contents/Resources/preview-on@2x.png",
-        "Contents/Resources/preview-error.png",
-        "Contents/Resources/preview-error@2x.png",
-    ] {
-        let file = staged.join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, b"current fixture payload").unwrap();
-    }
-    // This witness starts without a prior recognized app at the new target.
-    let target = world.root().join("target/ai2sw");
-    fs::create_dir_all(&target).unwrap();
+    let version = build::version::allocate(world.root(), NAMING_DATE).unwrap();
+    let staging = world.root().join("staging");
+    let staged = build::stage_bundle(&staging).unwrap();
+    assert_eq!(
+        staged,
+        staging.join("AI2ScreenWake.app"),
+        "production staging must use the canonical bundle basename"
+    );
+    fixture_app(world.root(), &staged, false, false);
+    version_fixture(
+        world.root(),
+        &staged,
+        build::TARGET,
+        &version,
+        version.stamp("owned-test-fixture"),
+    );
     world.error = build::publish(world.root(), &staged)
         .err()
         .map(|error| error.to_string());
 }
 
-#[then("only the canonical AI2ScreenWake.app contains the paired executable and preview resources")]
+#[then(
+    "the old bundle is unchanged and only the new bundle receives revision one and the complete payload"
+)]
 fn renamed_published(world: &mut Bundle) {
     assert!(world.error.is_none(), "{:?}", world.error);
+    let old = world.root().join(OLD_APP_TARGET);
+    assert!(
+        old.is_dir() && fixture_files(&old) == *world.previous_files.as_ref().unwrap(),
+        "publication changed or removed the old application at {}",
+        old.display()
+    );
     let app = world.root().join("target/ai2sw/AI2ScreenWake.app");
     assert!(
-        app.join("Contents/MacOS/ai2sw").is_file(),
-        "published app is missing its paired executable at {}",
+        app.is_dir(),
+        "no published application at {}",
         app.display()
     );
-    assert!(app.join("Contents/Resources/preview-on@2x.png").is_file());
-    assert!(app.join("Contents/Resources/menu-error@2x.png").is_file());
-    assert!(
-        app.join("Contents/Resources/preview-error@2x.png")
-            .is_file()
+    let files: Vec<_> = fixture_files(&app)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "Contents/Info.plist",
+            "Contents/MacOS/ai2screenwake-mcp",
+            "Contents/MacOS/ai2sw",
+            "Contents/Resources/LICENSE.txt",
+            "Contents/Resources/app.icns",
+            "Contents/Resources/build-provenance.json",
+            "Contents/Resources/menu-error.png",
+            "Contents/Resources/menu-error@2x.png",
+            "Contents/Resources/menu-off.png",
+            "Contents/Resources/menu-off@2x.png",
+            "Contents/Resources/menu-on.png",
+            "Contents/Resources/menu-on@2x.png",
+            "Contents/Resources/preview-error.png",
+            "Contents/Resources/preview-error@2x.png",
+            "Contents/Resources/preview-off.png",
+            "Contents/Resources/preview-off@2x.png",
+            "Contents/Resources/preview-on.png",
+            "Contents/Resources/preview-on@2x.png",
+            "Contents/_CodeSignature/CodeResources",
+        ]
     );
-    assert!(!app.join("Contents/MacOS/ScreenWake").exists());
+    let revision = Command::new("plutil")
+        .args(["-extract", "CFBundleVersion", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .unwrap();
+    assert!(
+        revision.status.success(),
+        "read published revision: {}",
+        String::from_utf8_lossy(&revision.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&revision.stdout).trim(),
+        "1",
+        "first publication at the renamed path must start at revision 1"
+    );
     assert_eq!(
         fs::read(world.root().join("unrelated-output")).unwrap(),
         b"unique user output"
