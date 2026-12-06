@@ -70,8 +70,8 @@ Feature: Canonical native application build
   @app_naming
   Scenario: The renamed application publishes only its paired executable and preview resources
     Given an isolated build directory with a previous application
-    When the complete ai2sw application is published
-    Then only the canonical ai2sw target contains the new executable and preview resources
+    When the complete AI2ScreenWake.app is published
+    Then only the canonical AI2ScreenWake.app contains the paired executable and preview resources
 
   Scenario: Unsupported configurations fail before compilation
     When the build command requests the debug profile

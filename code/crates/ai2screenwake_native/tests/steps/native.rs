@@ -2343,7 +2343,7 @@ fn invalid_launch(world: &mut Native) {
     use ai2screenwake_native::launch::{BundleLauncher, OwnerLauncher};
     use std::path::Path;
     for path in [
-        Path::new("relative/ScreenWake.app"),
+        Path::new("relative/AI2ScreenWake.app"),
         Path::new(env!("CARGO_MANIFEST_DIR")),
     ] {
         world.launch_errors.push(

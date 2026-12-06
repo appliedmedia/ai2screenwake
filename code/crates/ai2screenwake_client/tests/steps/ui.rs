@@ -3022,7 +3022,7 @@ fn inactive_menu(world: &mut Menu, mode: String) {
     let remote = OwnerConnection::connect(
         location,
         Arc::new(ai2screenwake_native::launch::BundleLauncher::new(
-            "/nonexistent/ScreenWake.app".into(),
+            "/nonexistent/AI2ScreenWake.app".into(),
         )),
     )
     .unwrap();
@@ -3812,7 +3812,7 @@ fn shared_on(world: &mut Menu) {
     let location = for_current_user(world.endpoint.as_ref().unwrap().parent().unwrap().into());
     // The existing owner must connect; this nonexistent bundle must never be launched.
     let launcher = Arc::new(ai2screenwake_native::launch::BundleLauncher::new(
-        std::path::PathBuf::from("/nonexistent/ScreenWake.app"),
+        std::path::PathBuf::from("/nonexistent/AI2ScreenWake.app"),
     ));
     let connection = OwnerConnection::connect(location, launcher).unwrap();
     let observed = Arc::new(IpcView::default());
@@ -4011,7 +4011,7 @@ fn persistent_projection(world: &mut Menu) {
     let remote = OwnerConnection::connect(
         location,
         Arc::new(ai2screenwake_native::launch::BundleLauncher::new(
-            "/nonexistent/ScreenWake.app".into(),
+            "/nonexistent/AI2ScreenWake.app".into(),
         )),
     )
     .unwrap();

@@ -1,6 +1,6 @@
 <!-- README.md Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute. -->
 
-# AI2ScreenWake (ai2sw)
+# AI2ScreenWake
 
 AI2ScreenWake is a macOS idle-protection utility under development, not a released application. PR #14 merged at `87ac5e0`, retaining the installer and the PR #13 released-click corrections. Basic keep-awake remains independent of corner Accessibility. U1/U4 remain recorded done, U2/U3 still need the user's physical confirmation, U5 safe undo is paused/unverified, and U6 physical placement/drag/grant/filter acceptance remains open. U7 moves the detailed icon's controls and antenna left, without mirroring its face. See the [project plan](<_orch.md>).
 
@@ -50,13 +50,15 @@ Build from a clean, committed checkout on an arm64 Mac with Rust, Xcode's comman
 cargo xtask build --profile release
 ```
 
-The sole app output is `target/ai2sw/ai2sw.app`, containing executable `ai2sw`, the unchanged MCP executable, thirteen artwork resources and license, nineteen signed files in all. Four SVG masters produce twenty-three encoded assets; each of the three menu masters independently supplies 24/48-pixel menu images and 96/192-pixel previews. The detailed icon now places knobs/antenna left and the unchanged face right. Its ICNS uses legacy RGB24 plus an 8-bit mask for 16/32-pixel 1x images and PNG for the other eight representations, avoiding Apple's noisy decode of PNG-backed `icp4`/`icp5`. All ten Apple-decoded images match their exported source pixels; no dependency was added. The stable bundle identifier remains `com.appliedmedia.ScreenWake`; no private owner/history identity migrates. Generated bindings, feature snapshots, assets and build evidence share `target/ai2sw/`. The builder verifies current-source provenance, ad-hoc signatures and discovery-only MCP without launching or enabling the app. It does not install, notarize or release it. See [build and check details](<code/xtask/README.md>).
+The sole app output is `target/ai2sw/AI2ScreenWake.app`, containing executable `ai2sw`, the unchanged MCP executable, thirteen artwork resources and license, nineteen signed files in all. Four SVG masters produce twenty-three encoded assets; each of the three menu masters independently supplies 24/48-pixel menu images and 96/192-pixel previews. The detailed icon now places knobs/antenna left and the unchanged face right. Its ICNS uses legacy RGB24 plus an 8-bit mask for 16/32-pixel 1x images and PNG for the other eight representations, avoiding Apple's noisy decode of PNG-backed `icp4`/`icp5`. All ten Apple-decoded images match their exported source pixels; no dependency was added. The stable bundle identifier remains `com.appliedmedia.ScreenWake`; no private owner/history identity migrates. Generated bindings, feature snapshots, assets and build evidence share `target/ai2sw/`. The builder verifies current-source provenance, ad-hoc signatures and discovery-only MCP without launching or enabling the app. It does not install, notarize or release it. See [build and check details](<code/xtask/README.md>).
 
 Under its existing exclusive worktree publication lock, the builder captures the host-local calendar once. A verified owned same-day successful bundle advances the revision; a new local day or the recognized legacy `0.1.0` bundle starts at 1. Failed builds consume no revision, worktrees do not consume main's revisions, malformed/future/overflowing predecessors fail explicitly, and tracked source never changes during a build. Compiled FFI/runtime, MCP initialization, footer, generated plist and provenance share the frozen version/stamp. `--build-info` reports it without starting the app/owner; noncanonical Cargo builds explicitly identify as `Development`.
 
+The builder leaves any old `target/ai2sw/ai2sw.app` untouched. The first successful publication at `target/ai2sw/AI2ScreenWake.app` starts its own daily revision history at 1.
+
 ## Local MCP
 
-Set your MCP client's stdio command to the absolute path of `target/ai2sw/ai2sw.app/Contents/MacOS/ai2screenwake-mcp` in the built checkout, with no arguments. The bundled executable implements `initialize`, `tools/list`, and `tools/call`; its only tools are `is_on`, `turn_on`, and `turn_off`, each accepting an empty object. Show Log and Quit are native UI only.
+Set your MCP client's stdio command to the absolute path of `target/ai2sw/AI2ScreenWake.app/Contents/MacOS/ai2screenwake-mcp` in the built checkout, with no arguments. The bundled executable implements `initialize`, `tools/list`, and `tools/call`; its only tools are `is_on`, `turn_on`, and `turn_off`, each accepting an empty object. Show Log and Quit are native UI only.
 
 Discovery never launches or enables the owner. A control connects to the existing owner or requests launch of that exact bundled app Off; it never automatically turns protection on. An unbundled development binary returns a structured unavailable error, not false Off. Results follow observed settlement, including explicit pending/error and unavailable outcomes.
 
@@ -114,7 +116,7 @@ Historical implementation PR #2 is merged, with its one triad/fix and twenty lat
 
 Optional core-only telemetry and Rust UI error rendering are implemented with focused real-loopback/component evidence. The actual app bootstrap remains `Unconfigured`; no external endpoint/key/sending authorization, release feature selection or real external delivery is established.
 
-The [current request ledger](<docs/plans/2026-11-15_plan_todo_ScreenWake_Orch.md#current-request-ledger>) tracks the U13 AppKit test correction. U2/U3 still need physical confirmation. No release is posted and delivery dates remain UNKNOWN. Public-API, native-resource, binary-replay, security and consent safeguards remain; actual source dirtiness still fails canonical builds.
+The [current request ledger](<docs/plans/2026-11-15_plan_todo_ScreenWake_Orch.md#current-request-ledger>) records the U14 install and login item and tracks the U15 bundle rename and deployment. U2/U3 still need physical confirmation. No release is posted and delivery dates remain UNKNOWN. Public-API, native-resource, binary-replay, security and consent safeguards remain; actual source dirtiness still fails canonical builds.
 
 ## Code transparency
 

@@ -351,7 +351,7 @@ fn unconsumed_revision(world: &mut Bundle) {
 #[when("the complete version-two app is atomically published")]
 fn publish_version(world: &mut Bundle) {
     let version = build::version::allocate(world.root(), "2026.11.18").unwrap();
-    let staged = world.root().join("staging/ai2sw.app");
+    let staged = world.root().join("staging/AI2ScreenWake.app");
     version_fixture(
         world.root(),
         &staged,
@@ -370,7 +370,7 @@ fn consumed_revision(world: &mut Bundle) {
         "v2026.11.18 (3)"
     );
     assert_eq!(
-        fixture_files(&world.root().join("staging/ai2sw.app")),
+        fixture_files(&world.root().join("staging/AI2ScreenWake.app")),
         *world.previous_files.as_ref().unwrap()
     );
 }
@@ -444,7 +444,7 @@ fn prepare_upgrade(world: &mut Bundle, old: bool, foreign: bool) -> std::path::P
     fs::remove_file(world.root().join(build::TARGET).join("previous-artifact")).unwrap();
     let destination = world.root().join(build::TARGET);
     fixture_app(world.root(), &destination, old, foreign);
-    let staged = world.root().join("staging/ai2sw.app");
+    let staged = world.root().join("staging/AI2ScreenWake.app");
     fixture_app(world.root(), &staged, false, false);
     world.previous_files = Some(fixture_files(&destination));
     staged
@@ -461,7 +461,7 @@ fn upgrade_signed(world: &mut Bundle, previous: String) {
 #[then("the signed predecessor is atomically exchanged and unrelated output is preserved")]
 fn upgraded_signed(world: &mut Bundle) {
     assert!(world.error.is_none(), "{:?}", world.error);
-    let old = fixture_files(&world.root().join("staging/ai2sw.app"));
+    let old = fixture_files(&world.root().join("staging/AI2ScreenWake.app"));
     assert_eq!(
         &old,
         world.previous_files.as_ref().unwrap(),
@@ -516,11 +516,11 @@ fn preserved_refused(world: &mut Bundle) {
     );
 }
 
-#[when("the complete ai2sw application is published")]
+#[when("the complete AI2ScreenWake.app is published")]
 fn renamed_publish(world: &mut Bundle) {
     fs::remove_file(world.root().join(build::TARGET).join("previous-artifact")).unwrap();
     fs::remove_dir(world.root().join(build::TARGET)).unwrap();
-    let staged = world.root().join("staging/ai2sw.app");
+    let staged = world.root().join("staging/AI2ScreenWake.app");
     for path in [
         "Contents/Info.plist",
         "Contents/MacOS/ai2sw",
@@ -554,11 +554,15 @@ fn renamed_publish(world: &mut Bundle) {
         .map(|error| error.to_string());
 }
 
-#[then("only the canonical ai2sw target contains the new executable and preview resources")]
+#[then("only the canonical AI2ScreenWake.app contains the paired executable and preview resources")]
 fn renamed_published(world: &mut Bundle) {
     assert!(world.error.is_none(), "{:?}", world.error);
-    let app = world.root().join("target/ai2sw/ai2sw.app");
-    assert!(app.join("Contents/MacOS/ai2sw").is_file());
+    let app = world.root().join("target/ai2sw/AI2ScreenWake.app");
+    assert!(
+        app.join("Contents/MacOS/ai2sw").is_file(),
+        "published app is missing its paired executable at {}",
+        app.display()
+    );
     assert!(app.join("Contents/Resources/preview-on@2x.png").is_file());
     assert!(app.join("Contents/Resources/menu-error@2x.png").is_file());
     assert!(

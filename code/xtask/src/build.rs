@@ -28,7 +28,7 @@ pub(crate) mod version;
 use version::BuildVersion;
 
 /// The only consumable application target; intermediate products are not apps.
-pub(crate) const TARGET: &str = "target/ai2sw/ai2sw.app";
+pub(crate) const TARGET: &str = "target/ai2sw/AI2ScreenWake.app";
 /// Immutable attempt logs, stage timings, and signed-output receipts live outside the bundle.
 pub(crate) const EVIDENCE: &str = "target/ai2sw/build-evidence";
 const PLATFORM: &str = "aarch64-apple-darwin";
@@ -1142,7 +1142,7 @@ pub(crate) fn run(root: &Path, sha: &str, attempt: &str) -> Result<usize> {
     let staging = tempfile::Builder::new()
         .prefix(".bundle-stage-")
         .tempdir_in(safe_path(root, "target/ai2sw")?)?;
-    let bundle = staging.path().join("ai2sw.app");
+    let bundle = staging.path().join("AI2ScreenWake.app");
     fs::create_dir_all(bundle.join("Contents/MacOS"))?;
     fs::create_dir_all(bundle.join("Contents/Resources"))?;
     let executable = bundle.join("Contents/MacOS/ai2sw");
