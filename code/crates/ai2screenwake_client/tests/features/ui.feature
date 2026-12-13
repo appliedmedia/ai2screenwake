@@ -11,7 +11,7 @@ Feature: Generated native menu follows observed owner state
       | state         | observation                                   | trust   | preference | protection                                          | corners        |
       | On            | the owner observes confirmed protection On    | granted | enabled    | On                                                  | Installed, On  |
       | Off           | the owner observes confirmed Off              | granted | disabled   | Off                                                 | Installed, Off |
-      | Pending       | the owner observes a pending enable intent    | denied  | enabled    | Pending                                             | Not installed  |
+      | Pending       | the owner observes a pending enable intent    | denied  | disabled   | Pending                                             | Not installed  |
       | Error         | the owner observes unresolved protection      | unknown | enabled    | Error. Protection could not be confirmed. Try again. | Not installed  |
       | Error preview | the large TV is activated from confirmed Off  | granted | disabled   | Off (Error preview, no real fault)                   | Installed, Off |
 

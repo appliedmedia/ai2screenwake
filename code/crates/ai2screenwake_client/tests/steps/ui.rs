@@ -331,7 +331,7 @@ fn hover_corner_state(world: &mut Menu, trust: String, preference: String) {
 
 #[then(expr = "the hover tooltip lists {string} and {string} with the version and website")]
 fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
-    let version = ai2screenwake_client::build_info::VERSION;
+    let version = option_env!("AI2SW_BUILD_VERSION").unwrap_or("Development");
     assert_eq!(
         last(world).text["tooltip"],
         format!(

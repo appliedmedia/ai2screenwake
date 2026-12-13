@@ -29,17 +29,25 @@ U15 deployment choice, AndrewC at about 17:13 PST on 2026-12-05: "Remove old ai2
 
 U15 main delivery: At `2026-12-05T21:24:20-08:00`, the coordinator fast-forwarded `origin/main` from `4baf2d5` to `bbfdc8b`. `git ls-remote` matched. Main build `1796534738624-4666` at `bbfdc8b` reported `BUILD_OK`, nineteen signed files, 46.54 runner seconds, and `v2026.12.05 (1)`.
 
-U15 deployment, coordinator receipts at about 21:27 PST on 2026-12-05:
+### U15 host readbacks
 
-* m3: Quit PID `46728` normally and removed `/Applications/ai2sw.app`. Installed `/Applications/AI2ScreenWake.app`, started PID `82037`, and set the new login item. The read-only owner query passed.
-* m4: Installed `/Applications/AI2ScreenWake.app`, removed `/Applications/ai2sw.app` and its login item, and added the `AI2ScreenWake` login item. Did not start the app.
-* m5: Quit checkout PID `51898` normally. Installed `/Applications/AI2ScreenWake.app` and started PID `58803`. The read-only owner query passed. The first login-item attempt timed out with exit 142. The coordinator added the item after AndrewC allowed Orca to control System Events.
+Source: The coordinator's deployment session output on 2026-12-05. Times are PST.
+
+* m3, Orca terminal `term_16e630e9-f679-4326-ae0b-badaf2c3b1c8`: PID `46728` quit normally and the old copies exited. The coordinator removed `/Applications/ai2sw.app` and installed `v2026.12.05 (1)`. PID `82037` started from the renamed app. The login-item query exited 0. It listed `AI2ScreenWake -> /Applications/AI2ScreenWake.app` and no `ai2sw` entry. The owner query reported `OWNER_CHECK ok version v2026.12.05 (1) is_on None`.
+* m4, deployment script at about 21:26: The script reported the installed stamp `v2026.12.05 (1)` at `bbfdc8b`. `/Applications/ai2sw.app` was absent. The login-item query exited 0. It listed `AI2ScreenWake -> /Applications/AI2ScreenWake.app` and no `ai2sw` entry. The coordinator did not start the app.
+* m5, Orca terminal `term_f92d62dd-edb7-4515-858e-1146e35033fa`: Checkout PID `51898` quit normally. `/Applications/ai2sw.app` was already absent. The coordinator installed `v2026.12.05 (1)` and started PID `58803`. The owner query reported `OWNER_CHECK ok version v2026.12.05 (1) is_on None`. The first login-item call timed out with exit 142. AndrewC then allowed Orca to control System Events. Terminal `term_58893d3b-bf56-47e0-9e04-5e68fdec3e7a` recorded a query that exited 0. It listed `AI2ScreenWake -> /Applications/AI2ScreenWake.app` and no `ai2sw` entry.
+
+The m3 and m5 owner queries did not confirm Off. The first queries returned no settled value. On 2026-12-11, `pmset` recorded both app idle assertions on each host.
+
+The coordinator's m4 readback on 2026-12-11 still listed the new login item at `/Applications/AI2ScreenWake.app`. PID `1371` started from that path at 08:07:59 on 2026-12-07. The host booted at 08:07:05.
 
 U15 source is Task `task_9bce91fbb25f` / Dispatch `ctx_9406b6a786b3` in `run_19c747b950f4`, branch `app-bundle-name` in `/Users/acoven/dev/ai2sw/workspaces/main/app-bundle-name`, from `4baf2d57eac74a5ca49c5120199cc7593f1508e4`. The original run `run_c9cad80edbbb` returned `run_not_found`; the replacement `run_19c747b950f4` verified the assigned checkout in startup Task `task_0d10f6c07f1d` / Dispatch `ctx_083952bd8b56` (`msg_593b0e39e445`) before source implementation. Source receipt: `msg_6d7c05f23f2e`. Baseline `mod:c45+s80='copilot:gpt-5.6-terra:1M:xhigh'`; PID `69030` arguments and session events verify the accepted stronger `gpt-6.2-sol`, `long_context`, `max`, with a 922000-token prompt limit and unverified total context capacity.
 
 U15 requirement-first red: `cargo test --locked -p xtask --test build -- --tags @app_naming --concurrency 3 --color never` compiled against unchanged `4baf2d5` production, then failed because the paired executable was not at `target/ai2sw/AI2ScreenWake.app`. One scenario failed, two steps passed and one failed, exit 101 in 0.58 seconds for the test process and 11.62 seconds for the complete Cargo command.
 
-U16 source: Task `task_a9c095040860` / Dispatch `ctx_302ea0a70b93`, branch `tooltip-bullets`, worktree `/Users/acoven/dev/ai2sw/workspaces/main/tooltip-bullets`, base `bbfdc8b45c53acbb1faea370586cafd57093dbea`. Startup receipt `msg_b57e445b4609` verifies the checkout and rehydration. Baseline `mod:c40+s85='copilot:gpt-5.6-terra:1M:xhigh'`. Copilot PID `72035` arguments and session events verify the accepted configured `gpt-6.2-sol`, `long_context`, and `max`. Session usage records a 922,000-token prompt limit. Total context capacity is unverified.
+U16 recovery: No Run was bound after Orca restarted. The coordinator created `run_f37a29dbaaec`. Startup Task `task_0cdea9087194` and Dispatch `ctx_8b75f2558d29` verified the checkout and read the rules in `msg_b57e445b4609`.
+
+U16 source: Task `task_a9c095040860` and Dispatch `ctx_302ea0a70b93` returned [the source result](<#u16-consumed-triad-and-sole-correction>) in `msg_d24b2d398e23`. Branch `tooltip-bullets` uses worktree `/Users/acoven/dev/ai2sw/workspaces/main/tooltip-bullets` and base `bbfdc8b45c53acbb1faea370586cafd57093dbea`. Baseline `mod:c40+s85='copilot:gpt-5.6-terra:1M:xhigh'`. Copilot PID `72035` arguments and session events verify the accepted configured `gpt-6.2-sol`, `long_context`, and `max`. Session usage records a 922,000-token prompt limit. Total context capacity is unverified.
 
 U13 authority and ownership: AndrewC at `2026-12-03T07:20:41-08:00`: "yes and you can push the fix directly to origin/main", in reply to the proposed test-only wait repair. Source Task `task_f86d0a93d9d0` / Dispatch `ctx_7b3ef59a7036` completed source at `e395401` on `tracking-return-wait` from `ba368e4` in `/Users/acoven/dev/ai2sw/workspaces/main/tracking-return-wait`. Baseline `mod:c35+s90='copilot:gpt-6-luna:400K:medium'`; Copilot session events and PID `96293` arguments confirm the accepted stronger profile `gpt-6.2-sol`, `long_context`, `max`; numeric context capacity is unverified. The [sole triad correction](<#u13-consumed-triad-and-sole-correction>) owns final validation. The coordinator alone pushes and reads back the final commit.
 
@@ -113,7 +121,7 @@ The installed app is ad-hoc signed with its cdhash as the designated requirement
 * Corrective actions:
   * `[x]` On m4, the coordinator removed `target/ai2sw/ai2sw.app` and the empty `~/dev/ai2sw/workspaces` folder.
   * `[x]` On m5, Orca removed the `ai2sw5-1` and `tv-face-alignment` worktrees. The coordinator deleted branch `ai2sw5-1` at `288b45b`, which was patch-equivalent to main, removed the empty worktrees folder and `target/ai2sw/ai2sw.app`, and fast-forwarded main to `bbfdc8b`.
-  * `[x]` m3 had no residue. The final sweep found no `ai2sw.app` on m3, m4, or m5, and only `main` locally and on GitHub.
+  * `[x]` The coordinator's session output at about 21:52 PST on 2026-12-05 records the final checks. `mdfind` and `find` found no `ai2sw.app` on m3, m4, or m5. Git listed only the main branch and worktree on m4 and m5. GitHub listed only `main`. Orca listed only the `ai2sw` main worktree on m4 and m5, and no `ai2sw` workspace on m3.
   * `[x]` The coordinator recorded the cleanup correction in memory.
 
 ### 2026-11-30 INT-0023: Dismiss without toggling and space the version revision
@@ -760,7 +768,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
 
 ## Task DAG and linked lanes
 
-U16 is the current batch. The source worker owns the Rust tooltip, its exact Gherkin requirement, the ledger update, and one pre-triad full check after prepare, sanity, and the focused UI family. The coordinator owns the triad, sole fix pass, final checks, optional CodeRabbit PR, merge, and readback. U15 direct-main delivery and three-host deployment are complete at `bbfdc8b`. Its [triad and sole correction](<#u15-consumed-triad-and-sole-correction>) remain historical. U13 landed at `4baf2d5`. See the [request ledger](<#current-request-ledger>) for delivery evidence and open requests.
+The U16 source and pre-triad full check are complete. The [sole triad fix](<#u16-consumed-triad-and-sole-correction>) addresses all six findings and runs the final checks. Delivery uses one coordinator-owned PR with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`). The coordinator merges the PR and verifies readback. U15 direct-main delivery and three-host deployment are complete at `bbfdc8b`. Its [triad and sole correction](<#u15-consumed-triad-and-sole-correction>) remain historical. U13 landed at `4baf2d5`. See the [request ledger](<#current-request-ledger>) for delivery evidence and open requests.
 
 The `installer-section-layout` batch merged as PR #14 at `87ac5e0`. Its separate normal receipt is `target/installer-integration/result.json`, and sole handling `task_9759c6771bba`/`ctx_f868c36adf03` has its historical check in `target/polish-fix/result.json`. Its consumed triad findings follow.
 
@@ -857,6 +865,38 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U16 consumed triad and sole correction
+
+One triad reviewed `tooltip-bullets` at `15e2967f41e85cf6e1dd8d5f7eb52d084c61a05c`, tree `29b30ea6fb3b508f68ca726ba4a81d80ef42b10f`, against `bbfdc8b45c53acbb1faea370586cafd57093dbea`.
+
+* ARCH: Task `task_bd0301843330`, Dispatch `ctx_c292c9d1e595`, startup `msg_c9818d0b52e2`, report `msg_7653e0d75a5e`. No actionable findings.
+* QUALITY: Task `task_304192fa7f85`, Dispatch `ctx_e6a13827d14d`, startup `msg_fe5d032f1158`, report `msg_fcdcb842ad4c`. Three findings.
+* PROCESS: Task `task_bb576586a30b`, Dispatch `ctx_10f5ba349021`, startup `msg_940889471726`, report `msg_0555d2826d70`. Three findings.
+
+Sole fix Task `task_c376bc2b6606` and Dispatch `ctx_f8dafd99d915` address all six findings. Baseline `mod:c45+s85='copilot:gpt-5.6-terra:1M:xhigh'`. Copilot PID `72035` arguments and session events verify the accepted `gpt-6.2-sol`, `long_context`, and `max` profile. The prompt limit is 922,000 tokens. Total context capacity is unverified.
+
+* QUALITY-001/P3: The denied-trust example keeps the preference disabled. The tooltip must still say `Not installed`.
+* QUALITY-002/P3: The AppKit fixture supplies its own tooltip text. It cannot test a change in Rust. The `@tooltip_bullets` test reads the compiler version input and checks the actual Rust projection. Use the version and stamp from the release build receipt for the focused UI run. The existing AppKit footer check still verifies the stamped format.
+* QUALITY-003/P3: The heading in Lane 2 marks the PR #11 paragraph as historical. The paragraph is unchanged.
+* PROCESS-001/P3: The [request ledger](<#current-request-ledger>) records the Orca recovery, startup, and source receipts. This section records the three reviewers and the sole fix.
+* PROCESS-002/P3: The [U15 host readbacks](<#u15-host-readbacks>) record the exact login-item paths, absence of old entries, and the limits of the owner queries. [INT-0024](<#2026-12-05-int-0024-check-old-worktrees-and-build-outputs-before-closing-a-rename>) records the final cleanup checks.
+* PROCESS-003/P3: The Task DAG and Operator next actions name one coordinator-owned PR with optional CodeRabbit review. The `appliedmedia` route is `coderabbit_optional`. The U15 waiver does not apply.
+
+Source receipt `msg_d24b2d398e23` records these pre-triad checks at `15e2967`. Each command exited 0.
+
+* `cargo xtask prepare` (`1797122871195-81808`) compiled the foundation runner without running tests. It took 4.305188 runner seconds and 9.30 external seconds.
+* `cargo xtask sanity` (`1797122875854-82185`) passed 25 scenarios and 83 steps in 1.399202 runner seconds and 1.73 external seconds.
+* `cargo test --locked -p ai2screenwake_client --features ffi --test ui -- --concurrency 1 --color never` passed 110 scenarios and 392 steps in 20.45 runner seconds and 22.86 external seconds.
+* `cargo xtask check` (`1797122923470-82536`) reported `CHECK_OK` with 416 scenarios, 1,387 steps, and 42 AppKit groups. It took 230.567088 runner seconds and 230.93 external seconds. Bundle receipt `target/ai2sw/build-evidence/1797123072665-91638-bundle.json` records 19 signed files for `v2026.12.12 (1)`. The build did not start the app.
+
+Stamped tooltip red: A temporary change set the Rust tooltip version line to `• Version: Development`. The command used the version and stamp from the pre-triad build:
+
+`AI2SW_BUILD_VERSION='v2026.12.12 (1)' AI2SW_BUILD_STAMP='AI2SW_BUILD:v2026.12.12 (1):15e2967f41e85cf6e1dd8d5f7eb52d084c61a05c:release:aarch64-apple-darwin:macos13.0' cargo test --locked -p ai2screenwake_client --features ffi --test ui -- --tags '@tooltip_bullets' --concurrency 3 --color never`
+
+The command compiled and exited 101. It took 0.84 test-process seconds and 4.03 external seconds. Five scenarios failed with 15 passing steps and five failed assertions. The actual line was `• Version: Development`. The expected line was `• Version: v2026.12.12 (1)`. See `target/u16-tooltip/fix-stamped-red.log`. The worker removed the mutation before committing.
+
+The source checks do not validate the fix commit. Run only the release build, prepare, sanity, and the stamped UI family on the final clean commit. Keep U16 open until merge readback.
 
 ### U15 consumed triad and sole correction
 
@@ -1304,7 +1344,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
-* U16 takes priority. Validate the committed tooltip and ledger, then run one triad and its sole fix pass. The coordinator owns final validation and the configured optional CodeRabbit PR. Mark U16 delivered only after the coordinator verifies merge readback. U15's delivery and deployment are recorded in the [request ledger](<#current-request-ledger>).
+* U16 takes priority. The triad is complete. See the [sole fix](<#u16-consumed-triad-and-sole-correction>) for corrections and final checks. Delivery uses one coordinator-owned PR with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`). Mark U16 delivered only after the coordinator verifies merge readback. See the [request ledger](<#current-request-ledger>) for U15 delivery.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused/unimplemented/unverified. U6 and U7 source merged in PR #14; live panel/drag/grant/filter efficacy and physical acceptance remain separate. Basic assertions/veto remain independent of optional corners, with no ordinary notice. No worker live app, Settings/TCC/input/saver operation occurs, and a local candidate is neither release nor user confirmation.
