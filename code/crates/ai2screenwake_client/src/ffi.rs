@@ -386,8 +386,26 @@ impl Presentation {
         } else {
             format!("AI2ScreenWake status: Error. Observed protection: {protection}. {error}")
         };
+        let (separator, detail) = if !error.is_empty() {
+            (". ", error.as_str())
+        } else if intentional_preview {
+            (" ", "(Error preview, no real fault)")
+        } else {
+            ("", "")
+        };
+        let (corner_help, corner_installation) =
+            match (self.corner_control.trusted, self.corner_control.enabled) {
+                (Some(true), true) => ("Prevent corner sleep: On", "Installed, On"),
+                (Some(true), false) => ("Prevent corner sleep: Off", "Installed, Off"),
+                _ => ("Prevent corner sleep: Install", "Not installed"),
+            };
+        let version = crate::build_info::VERSION;
+        let info_url = "https://ai2sw.info";
         let tooltip = format!(
-            "{accessibility}\nNo Sleep requires both idle system/display assertions and current native admission. Idle sleep prevention itself does not need Accessibility. Optional protection for configured manual Start Screen Saver corners requires authorization. The configured corner guard uses Accessibility to modify mouse movement, not to read keys. Detected relevant configuration changes retire only that guard; concurrent external settings changes are not atomic. Forced sleep and security locks remain available. Automatic screensaver protection is unverified."
+            "• No Sleep: {protection}{separator}{detail}\n\
+             • Prevent corner sleep: {corner_installation}\n\
+             • Version: {version}\n\
+             • Website: {info_url}"
         );
         let text = HashMap::from([
             ("title".into(), "AI2ScreenWake".into()),
@@ -411,15 +429,11 @@ impl Presentation {
             ("accessibility".into(), accessibility),
             ("show_log".into(), "Show Log...".into()),
             ("open_menu".into(), "Open menu".into()),
-            ("version".into(), crate::build_info::VERSION.into()),
+            ("version".into(), version.into()),
             ("info_label".into(), "About AI2ScreenWake".into()),
             ("info_help".into(), "Open the AI2ScreenWake website".into()),
-            ("info_url".into(), "https://ai2sw.info".into()),
-            ("corner_help".into(), match (self.corner_control.trusted, self.corner_control.enabled) {
-                (Some(true), true) => "Prevent corner sleep: On",
-                (Some(true), false) => "Prevent corner sleep: Off",
-                _ => "Prevent corner sleep: Install",
-            }.into()),
+            ("info_url".into(), info_url.into()),
+            ("corner_help".into(), corner_help.into()),
             ("setup_title".into(), "Stop sleep corners".into()),
             ("setup_instruction".into(), "To stop sleep corners, enable device control by dragging the icon to the panel above".into()),
             ("setup_drag_label".into(), "Drag AI2ScreenWake to the panel above".into()),
