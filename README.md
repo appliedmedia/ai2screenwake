@@ -118,7 +118,7 @@ Historical implementation PR #2 is merged, with its one triad/fix and twenty lat
 
 Optional core-only telemetry and Rust UI error rendering are implemented with focused real-loopback/component evidence. The actual app bootstrap remains `Unconfigured`; no external endpoint/key/sending authorization, release feature selection or real external delivery is established.
 
-The [current request ledger](<docs/plans/2026-11-15_plan_todo_ScreenWake_Orch.md#current-request-ledger>) records the U14 install and login item and tracks the U15 bundle rename and deployment. U2/U3 still need physical confirmation. No release is posted and delivery dates remain UNKNOWN. Public-API, native-resource, binary-replay, security and consent safeguards remain; actual source dirtiness still fails canonical builds.
+The [current request ledger](<docs/plans/2026-11-15_plan_todo_ScreenWake_Orch.md#current-request-ledger>) records the U14 install and login item, the delivered U15 rename and deployment, and the U16 tooltip change. U2/U3 still need physical confirmation. No release is posted and delivery dates remain UNKNOWN. Public-API, native-resource, binary-replay, security and consent safeguards remain; actual source dirtiness still fails canonical builds.
 
 ## Code transparency
 
