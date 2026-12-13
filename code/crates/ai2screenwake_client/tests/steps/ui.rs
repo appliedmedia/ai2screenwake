@@ -300,6 +300,49 @@ fn last(world: &Menu) -> Ui::Projection {
     world.view.0.lock().unwrap().last().unwrap().clone()
 }
 
+#[given("the native menu observes an in-memory owner")]
+fn hover_owner(world: &mut Menu) {
+    world.queued_native.2.store(true, Ordering::SeqCst);
+    let bus = ai2screenwake_client::runtime::start(Some(world.queued_native.clone())).unwrap();
+    world.subscription = Some(observe_menu(&bus, world.view.clone()));
+    world.bus = Some(bus);
+}
+
+#[when("the large TV is activated from confirmed Off")]
+fn hover_error_preview(world: &mut Menu) {
+    observed_off(world);
+    activate_preview(world);
+}
+
+#[when(
+    regex = r"^corner trust is (granted|denied|unknown) and the preference is (enabled|disabled)$"
+)]
+fn hover_corner_state(world: &mut Menu, trust: String, preference: String) {
+    world
+        .bus
+        .as_ref()
+        .unwrap()
+        .emit::<Ui::Accessibility::Control::Changed>(Ui::CornerControlPresentation {
+            revision: 1,
+            trusted: (trust != "unknown").then_some(trust == "granted"),
+            enabled: preference == "enabled",
+        });
+}
+
+#[then(expr = "the hover tooltip lists {string} and {string} with the version and website")]
+fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
+    let version = option_env!("AI2SW_BUILD_VERSION").unwrap_or("Development");
+    assert_eq!(
+        last(world).text["tooltip"],
+        format!(
+            "• No Sleep: {protection}\n\
+             • Prevent corner sleep: {corners}\n\
+             • Version: {version}\n\
+             • Website: https://ai2sw.info"
+        )
+    );
+}
+
 #[given("a private menu with a denied optional corner acquisition")]
 fn optional_permission_menu(world: &mut Menu) {
     inactive_menu(world, "Unconfigured".into());
@@ -351,7 +394,10 @@ fn optional_permission_without_notice(world: &mut Menu) {
             .values()
             .any(|text| text.contains("Manual corners unavailable"))
     );
-    assert!(frame.text["tooltip"].contains("Accessibility"));
+    assert_eq!(
+        frame.text["tooltip"].lines().nth(1),
+        Some("• Prevent corner sleep: Not installed")
+    );
     assert!(!frame.text["tooltip"].contains("Private permission diagnostic"));
 }
 
@@ -428,12 +474,6 @@ fn retained_permission_menu(world: &mut Menu) {
         "Enable AI2ScreenWake in System Settings, then turn No Sleep on again."
     );
     assert!(frame.text["tooltip"].contains(&frame.text["error"]));
-    assert!(
-        frame.text["tooltip"].contains("Idle sleep prevention itself does not need Accessibility.")
-    );
-    assert!(frame.text["tooltip"].contains(
-        "The configured corner guard uses Accessibility to modify mouse movement, not to read keys."
-    ));
     assert!(!frame.text["tooltip"].contains("Controlled"));
     assert!(frame.flags["toggle_enabled"] && frame.flags["quit_enabled"]);
     let first_recovery = frames
@@ -527,26 +567,14 @@ fn replacement_failure_menu_truth(world: &mut Menu) {
     );
 }
 
-#[then(
-    "capability help distinguishes the authorized corner guard from locking forced sleep and automatic screensavers"
-)]
-fn corner_capability_help(world: &mut Menu) {
+#[then("the menu shows confirmed protection without claiming corner installation")]
+fn on_without_corner_installation(world: &mut Menu) {
     let frame = last(world);
     assert_eq!(frame.text["status"], "Mode: No Sleep");
-    for required in [
-        "configured manual Start Screen Saver corners",
-        "authorization",
-        "configuration changes",
-        "Forced sleep and security locks remain available",
-        "Automatic screensaver protection is unverified",
-    ] {
-        assert!(
-            frame.text["tooltip"].contains(required),
-            "missing capability boundary {required}: {:?}",
-            frame.text
-        );
-    }
-    assert!(!frame.text["tooltip"].contains("Manual screensavers, forced sleep"));
+    assert_eq!(
+        frame.text["tooltip"].lines().nth(1),
+        Some("• Prevent corner sleep: Not installed")
+    );
 }
 
 #[when("native corner authorization reports a permission denial")]
@@ -1974,7 +2002,6 @@ fn sleep_labels(world: &mut Menu) {
             }
         );
         assert!(frame.text["accessibility"].contains(phase));
-        assert!(frame.text["tooltip"].contains("Forced sleep and security locks remain available"));
         if phase == "Pending" {
             assert!(frame.text["tooltip"].contains("Pending"));
         }
@@ -2992,8 +3019,11 @@ fn no_raw_errors(world: &mut Menu) {
     assert!(view.text["accessibility"].contains("Observed protection: On"));
     assert!(!view.text["error"].is_empty());
     assert!(!view.text["error"].contains("private"));
-    assert!(view.text["tooltip"].contains(&view.text["error"]));
-    assert!(view.text["tooltip"].contains("Observed protection: On"));
+    assert_eq!(
+        view.text["tooltip"].lines().next().unwrap(),
+        format!("• No Sleep: On. {}", view.text["error"])
+    );
+    assert!(!view.text["tooltip"].contains("private"));
     assert!(!view.flags["terminate"]);
 }
 

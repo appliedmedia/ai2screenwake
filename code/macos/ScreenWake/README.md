@@ -90,7 +90,9 @@ Startup failure is an explicit Error projection with no claimed Off and no admit
 
 The [canonical bundle and version contract](<../../xtask/README.md#native-application-build>) uses `target/ai2sw/AI2ScreenWake.app`, executable `ai2sw`, display name `AI2ScreenWake`, stable identifier `com.appliedmedia.ScreenWake`, minimum macOS 13, `LSUIElement=true`, and `app.icns` plus six menu and six preview PNGs. U7's detailed master places controls/antenna left and screen/face right. The two 1x 16/32-pixel ICNS images use legacy RGB24 plus Mask8, supported by the existing crate and Apple's decoder; the other eight remain PNG. Exact inventory includes twelve chunks for ten images, and Apple's decoded pixels are compared against all ten exported PNGs within two 8-bit premultiplied-RGBA levels. Canonical xtask packaging validates plist and all nineteen signed files; development executables are not a posted or released build.
 
-Rust's tooltip defines basic On as both assertions plus current native owner/lifecycle admission, independently of optional manual-corner readiness. Optional failures stay error-first in Actions without added menu wording, Error artwork or a fatal MCP result. Relevant configuration/topology loss retires only that guard, never a global saver veto; concurrent Dock settings are not atomic. Known Lock and forced sleep remain available.
+AndrewC's 2026-12-12 decision replaces the tooltip's capability paragraph with [four status bullets](<../../../README.md#controls-and-architecture>). Swift renders the Rust tooltip unchanged and uses it as accessibility help. The accessibility label remains separate.
+
+Basic On requires both assertions and current native owner/lifecycle admission, independently of optional manual-corner readiness. Optional failures stay error-first in Actions without a corner warning, Error artwork or a fatal MCP result. Relevant configuration or topology loss retires only that guard. The guard is not a global saver veto. Concurrent Dock settings are not atomic. Known Lock and forced sleep remain available.
 
 ## Historical original host and PR #4 receipts
 

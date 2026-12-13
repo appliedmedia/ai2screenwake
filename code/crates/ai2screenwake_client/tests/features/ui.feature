@@ -1,5 +1,20 @@
 # ui.feature Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 Feature: Generated native menu follows observed owner state
+  @tooltip_bullets
+  Scenario Outline: Hover lists only protection, corner installation, version, and website for <state>
+    Given the native menu observes an in-memory owner
+    When <observation>
+    And corner trust is <trust> and the preference is <preference>
+    Then the hover tooltip lists "<protection>" and "<corners>" with the version and website
+
+    Examples:
+      | state         | observation                                   | trust   | preference | protection                                          | corners        |
+      | On            | the owner observes confirmed protection On    | granted | enabled    | On                                                  | Installed, On  |
+      | Off           | the owner observes confirmed Off              | granted | disabled   | Off                                                 | Installed, Off |
+      | Pending       | the owner observes a pending enable intent    | denied  | disabled   | Pending                                             | Not installed  |
+      | Error         | the owner observes unresolved protection      | unknown | enabled    | Error. Protection could not be confirmed. Try again. | Not installed  |
+      | Error preview | the large TV is activated from confirmed Off  | granted | disabled   | Off (Error preview, no real fault)                   | Installed, Off |
+
   @polish_loss
   Scenario: A Configure replacement loss before its cached success remains the current fault
     Given a recorded corner installation with controlled Configure completions
@@ -205,7 +220,7 @@ Feature: Generated native menu follows observed owner state
     Then Accessibility setup is discoverable without a settings effect or ordinary warning
 
   @permission_independent
-  Scenario: Optional permission denial keeps real private control On without adding menu wording
+  Scenario: Optional permission denial keeps real private control On without a corner warning
     Given a private menu with a denied optional corner acquisition
     Then basic On and the private query stay successful without a corner notice
 
@@ -240,10 +255,10 @@ Feature: Generated native menu follows observed owner state
       | failure |
 
   @assembled_guard
-  Scenario: No Sleep describes the configured manual saver guard without promising a global saver veto
+  Scenario: Unknown corner authorization does not change confirmed No Sleep
     Given a typed native menu observation is registered
     When the owner observes confirmed protection On
-    Then capability help distinguishes the authorized corner guard from locking forced sleep and automatic screensavers
+    Then the menu shows confirmed protection without claiming corner installation
 
   @assembled_guard
   Scenario: A denied corner permission supplies the exact target-app recovery without claiming On
