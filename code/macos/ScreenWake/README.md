@@ -74,6 +74,12 @@ xcrun swiftc -warnings-as-errors -O -target arm64-apple-macosx13.0 -I target/ai2
 
 The separate support harness adds `MenuBarContractTests.swift` and `-D SCREENWAKE_CONTRACT_TESTS`, producing `target/ai2sw/contracts/ScreenWakeContracts`. Invoke it with the absolute canonical `target/ai2sw/assets` directory. `DismissOpenStatusMenu` orders an invisible offscreen window and a real invisible transient popover. It requires the popover to close during dequeue, before the matching Down reaches the controller, both Off and On. Other fixtures remain nonpresenting and check template/preview densities, geometry and focus, pointer and keyboard/accessibility routes, read-only `.log` and terminal instructions. Production contains no test source/define; its optional popover collaborator defaults to an ordinary `NSPopover`, with no fake view or runtime test flag. This is not a visible built-app witness.
 
+`StatusHoverPopup` uses a fixture pointer and clock to order a real, invisible AppKit panel. It measures idle sampling on the native run loop, then fires the timer directly for the other checks. It checks placement, the four lines, and dismissal without taking focus or receiving clicks. A stale render cannot start the timer while Quit is pending.
+
+```sh
+target/ai2sw/contracts/ScreenWakeContracts "$PWD/target/ai2sw/assets" --status-hover-only
+```
+
 Compile the harness first. To run twelve press routes plus the general native and Accessibility contracts, use this command:
 
 ```sh
@@ -104,7 +110,9 @@ Startup failure is an explicit Error projection with no claimed Off and no admit
 
 The [canonical bundle and version contract](<../../xtask/README.md#native-application-build>) uses `target/ai2sw/AI2ScreenWake.app`, executable `ai2sw`, display name `AI2ScreenWake`, stable identifier `com.appliedmedia.ScreenWake`, minimum macOS 13, `LSUIElement=true`, and `app.icns` plus six menu and six preview PNGs. U7's detailed master places controls/antenna left and screen/face right. The two 1x 16/32-pixel ICNS images use legacy RGB24 plus Mask8, supported by the existing crate and Apple's decoder; the other eight remain PNG. Exact inventory includes twelve chunks for ten images, and Apple's decoded pixels are compared against all ten exported PNGs within two 8-bit premultiplied-RGBA levels. Canonical xtask packaging validates plist and all nineteen signed files; development executables are not a posted or released build.
 
-AndrewC's 2026-12-12 decision replaces the tooltip's capability paragraph with [four status bullets](<../../../README.md#controls-and-architecture>). Swift renders the Rust tooltip unchanged and uses it as accessibility help. The accessibility label remains separate.
+AndrewC's 2026-12-12 decision replaces the tooltip's capability paragraph with [four status bullets](<../../../README.md#controls-and-architecture>). The menu-bar TV shows those lines in a read-only panel after a 0.65-second hover. It uses the button's screen frame and public pointer position, with no new permission. The panel stays below the TV and inside its display. It does not activate the app, take focus, or receive mouse events. Leaving the TV, pressing the button, opening the dropdown, or quitting hides the panel. The TV has no built-in tooltip. Its accessibility help still uses the same Rust text, and its label stays separate. Dropdown and setup tooltips are unchanged.
+
+The run loop samples every 250 ms when hover is not possible. It samples every 60 ms while the pointer can hover over the TV. Both rates allow AppKit to group timer callbacks. Quit stops the timer at once. After Rust admits Quit, only a rejection can resume sampling and start a fresh dwell.
 
 Basic On requires both assertions and current native owner/lifecycle admission, independently of optional manual-corner readiness. Optional failures stay error-first in Actions without a corner warning, Error artwork or a fatal MCP result. Relevant configuration or topology loss retires only that guard. The guard is not a global saver veto. Concurrent Dock settings are not atomic. Known Lock and forced sleep remain available.
 

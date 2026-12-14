@@ -167,10 +167,71 @@ private final class StatusPointerCell: NSButtonCell {
 }
 
 @MainActor
+private final class StatusHoverPanel: NSPanel {
+    private let label = NSTextField(wrappingLabelWithString: "")
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        animationBehavior = .none
+        level = .popUpMenu
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let background = NSVisualEffectView()
+        background.material = .toolTip
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 6
+        background.layer?.masksToBounds = true
+        label.font = .toolTipsFont(ofSize: 0)
+        label.isEditable = false
+        label.isSelectable = false
+        background.addSubview(label)
+        contentView = background
+    }
+
+    func place(text: String, below buttonFrame: NSRect, in visibleFrame: NSRect) -> Bool {
+        let inset = NSSize(width: 8, height: 5)
+        let maxWidth = min(320, visibleFrame.width - 2 * inset.width)
+        guard maxWidth > 4 else { return false }
+        if label.stringValue != text || label.preferredMaxLayoutWidth != maxWidth {
+            label.stringValue = text
+            label.preferredMaxLayoutWidth = maxWidth
+            let size = label.attributedStringValue.boundingRect(
+                with: NSSize(width: maxWidth - 4, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            ).integral.size
+            label.frame = NSRect(x: inset.width, y: inset.height, width: size.width + 4, height: size.height + 4)
+        }
+        let width = label.frame.width + 2 * inset.width
+        let height = label.frame.height + 2 * inset.height
+        let top = min(buttonFrame.minY - 4, visibleFrame.maxY)
+        guard top - height >= visibleFrame.minY else { return false }
+        let x = min(max(buttonFrame.midX - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
+        let placement = NSRect(x: x, y: top - height, width: width, height: height)
+        if frame != placement { setFrame(placement, display: false) }
+        return true
+    }
+}
+
+@MainActor
 final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
+    private enum HoverQuit { case requested, admitted }
+
     private static let statusWidth = NSStatusItem.squareLength
     private static let pressPollInterval: TimeInterval = 0.015
     private static let holdDelay: TimeInterval = 0.45
+    private static let idleHoverPollInterval: TimeInterval = 0.25
+    private static let hoverPollInterval: TimeInterval = 0.06
+    private static let hoverDelay: TimeInterval = 0.65
     // Mirrored status items require global press-origin travel, not one window's bounds.
     private static let pressTravelTolerance: CGFloat = 16
 
@@ -192,6 +253,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let pressedMouseButtons: () -> Int
     private let mouseLocation: () -> NSPoint
     private let uptime: () -> TimeInterval
+    private let orderStatusHover: @MainActor (NSPanel) -> Void
+    private let scheduleHoverTimer: @MainActor (Timer) -> Void
     private let settingsWindow: @MainActor () -> SettingsWindowAnchor?
     private let beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)?
     private let images: [String: NSImage]
@@ -202,6 +265,10 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var lastPressWindow: Int?
     private var transientCloseDown: NSEvent?
     private var pressTimer: Timer?
+    private var hoverTimer: Timer?
+    private var hoverStarted: TimeInterval?
+    private var hoverPanel: StatusHoverPanel?
+    private var hoverQuit: HoverQuit?
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
     private(set) var logWindow: NSWindow?
@@ -220,6 +287,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         pressedMouseButtons: @escaping () -> Int = { NSEvent.pressedMouseButtons },
         mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        orderStatusHover: @escaping @MainActor (NSPanel) -> Void = { $0.orderFrontRegardless() },
+        scheduleHoverTimer: @escaping @MainActor (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) },
         settingsWindow: @escaping @MainActor () -> SettingsWindowAnchor? = { SettingsWindowAnchor.current() },
         beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil,
         emit: @escaping (NativeIntent) -> Void, terminate: @escaping () -> Void
@@ -232,6 +301,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         self.pressedMouseButtons = pressedMouseButtons
         self.mouseLocation = mouseLocation
         self.uptime = uptime
+        self.orderStatusHover = orderStatusHover
+        self.scheduleHoverTimer = scheduleHoverTimer
         self.settingsWindow = settingsWindow
         self.beginSetupDrag = beginSetupDrag
         self.popover = suppliedPopover ?? NSPopover()
@@ -362,6 +433,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         button.target = self
         button.action = #selector(statusPressed)
         button.sendAction(on: [])
+        button.toolTip = nil
         button.isEnabled = false
         // Forwarded status-window events need not be NSApplication.currentEvent.
         eventMonitor = NSEvent.addLocalMonitorForEvents(
@@ -381,10 +453,71 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     deinit {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         pressTimer?.invalidate()
+        hoverTimer?.invalidate()
+    }
+
+    private func setHoverCadence(_ interval: TimeInterval) {
+        guard displaySurfaces, hoverQuit == nil, hoverTimer?.timeInterval != interval else { return }
+        hoverTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollStatusHover() }
+        }
+        timer.tolerance = interval / 10
+        hoverTimer = timer
+        scheduleHoverTimer(timer)
+    }
+
+    func suspendStatusHoverForQuit() {
+        if hoverQuit == nil { hoverQuit = .requested }
+        stopStatusHover()
+    }
+
+    func stopStatusHover() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        hideStatusHover()
+    }
+
+    private func hideStatusHover() {
+        hoverStarted = nil
+        if let hoverPanel, hoverPanel.isVisible { hoverPanel.orderOut(nil) }
+        if hoverTimer != nil { setHoverCadence(Self.idleHoverPollInterval) }
+    }
+
+    private func pollStatusHover() {
+        guard activePress == nil, !popover.isShown, let window = button.window,
+              window.isVisible, !button.isHiddenOrHasHiddenAncestor else {
+            hideStatusHover()
+            return
+        }
+        let point = mouseLocation()
+        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        guard frame.contains(point), pressedMouseButtons() == 0 else {
+            hideStatusHover()
+            return
+        }
+        let now = uptime()
+        let started = hoverStarted ?? now
+        hoverStarted = started
+        setHoverCadence(Self.hoverPollInterval)
+        guard now - started >= Self.hoverDelay else { return }
+        guard let tooltip = button.accessibilityHelp(), !tooltip.isEmpty,
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else {
+            hideStatusHover()
+            return
+        }
+        let panel = hoverPanel ?? StatusHoverPanel()
+        hoverPanel = panel
+        if panel.place(text: tooltip, below: frame, in: screen.visibleFrame) {
+            if !panel.isVisible { orderStatusHover(panel) }
+        } else {
+            hideStatusHover()
+        }
     }
 
     private func openMenu() {
         guard hasProjection else { return }
+        hideStatusHover()
         emit(.queryCorners)
         menuAnchor = button.bounds
         transientCloseDown = nil
@@ -462,6 +595,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             guard inside, hasProjection else { return nil }
             let window = button.window?.windowNumber ?? event.windowNumber
             if lastPressTimestamp == event.timestamp, lastPressWindow == window { return nil }
+            hideStatusHover()
             let controlClick = event.modifierFlags.contains(.control)
             let closedForDown = transientCloseDown?.timestamp == event.timestamp &&
                 transientCloseDown?.windowNumber == event.windowNumber
@@ -500,6 +634,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         case .leftMouseUp:
             return nil
         case .rightMouseDown:
+            hideStatusHover()
             cancelPress()
             return nil
         case .rightMouseUp:
@@ -522,17 +657,20 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         emit(.showLog)
     }
     @objc func quit() {
+        suspendStatusHoverForQuit()
         popover.performClose(nil)
         emit(.quit)
     }
     @objc private func statusPressed() {
         guard activePress == nil else { return }
         guard (button.cell as? StatusPointerCell)?.performingClick == true else { return }
+        hideStatusHover()
         if hasProjection && toggleEnabled { emit(.toggle) }
     }
 
     func render(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
         if flags["terminate"] == true {
+            suspendStatusHoverForQuit()
             cancelPress()
             hasProjection = false
             stopSetup()
@@ -606,10 +744,17 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         preview.setAccessibilityHelp(tooltip)
         preview.setAccessibilityValue(status)
         button.title = badge
-        button.toolTip = tooltip
         button.setAccessibilityHelp(tooltip)
         button.setAccessibilityLabel(accessible)
         button.setAccessibilityValue(status)
+        if !quitEnabled {
+            hoverQuit = .admitted
+            stopStatusHover()
+        } else {
+            // Rust can repeat the previous failure until it admits the next Quit.
+            if hoverQuit == .admitted && flags["termination_failed"] == true { hoverQuit = nil }
+            if hoverTimer == nil { setHoverCadence(Self.idleHoverPollInterval) }
+        }
         button.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: openMenu, handler: { [weak self] in
                 guard let self else { return false }

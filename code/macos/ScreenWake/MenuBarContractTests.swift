@@ -807,7 +807,7 @@ func runMenuBarContracts(assets: URL) throws {
     try requirePreview("error")
     try require(view.button.title.isEmpty && view.statusLine.stringValue == "Off: Error" &&
                 view.button.accessibilityLabel() == error["accessibility"] &&
-                view.button.toolTip == error["tooltip"] &&
+                view.button.toolTip == nil &&
                 view.statusLine.toolTip == error["tooltip"] &&
                 view.button.accessibilityHelp() == error["tooltip"] &&
                 view.statusLine.accessibilityHelp() == error["tooltip"],
@@ -880,6 +880,213 @@ func runMenuBarContracts(assets: URL) throws {
     print("Given observed Rust termination, When rendered, Then native termination is requested once")
     try runAccessibilitySetupContracts(assets: assets, text: text, flags: flags)
     try runInstallerWindowContracts(assets: assets)
+    try runStatusHoverContracts(assets: assets)
+}
+
+@MainActor
+func runStatusHoverContracts(assets: URL) throws {
+    _ = MenuContractApplication.shared
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    guard let display = NSScreen.screens.first else {
+        throw MenuContractFailure.failed("Status hover contracts require an AppKit display")
+    }
+    let pointer = MenuContractPointer()
+    var samples = 0
+    var inputs: [NativeIntent] = []
+    var exits = 0
+    var hoverTimer: Timer?
+    var runHoverTimer = true
+    let view = try MenuBarController(
+        assets: assets,
+        makeStatusButton: { _ in
+            (nil, NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 24, height: 28)))
+        },
+        pressedMouseButtons: { pointer.readButtons() },
+        mouseLocation: { samples += 1; return pointer.location }, uptime: { pointer.uptime },
+        orderStatusHover: { panel in
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+        },
+        scheduleHoverTimer: { timer in
+            hoverTimer = timer
+            if runHoverTimer { RunLoop.main.add(timer, forMode: .common) }
+        },
+        emit: { inputs.append($0) }, terminate: { exits += 1 }
+    )
+    let anchor = NSWindow(
+        contentRect: NSRect(x: display.visibleFrame.maxX - 24, y: display.frame.maxY - 28, width: 24, height: 28),
+        styleMask: .borderless, backing: .buffered, defer: false
+    )
+    anchor.isReleasedWhenClosed = false
+    anchor.contentView?.addSubview(view.button)
+    view.popover.contentViewController?.view.addSubview(InvisiblePopoverContent(frame: .zero))
+    orderInvisible(anchor)
+    defer {
+        view.stopStatusHover()
+        view.popover.close()
+        view.button.removeFromSuperview()
+        anchor.close()
+    }
+    let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+    func visiblePopup() -> NSPanel? {
+        NSApplication.shared.windows.compactMap { $0 as? NSPanel }.first {
+            $0.isVisible && !existing.contains(ObjectIdentifier($0))
+        }
+    }
+    func require(_ value: @autoclosure () -> Bool, _ why: String) throws {
+        if !value() { throw MenuContractFailure.failed("StatusHoverPopup: \(why)") }
+    }
+    func sample(after elapsed: TimeInterval = 0) throws {
+        guard let hoverTimer, hoverTimer.isValid else {
+            throw MenuContractFailure.failed("StatusHoverPopup: no active timer to sample the fixture pointer")
+        }
+        pointer.uptime += elapsed
+        hoverTimer.fire()
+    }
+    let tooltip = """
+        \u{2022} No Sleep: Off
+        \u{2022} Prevent corner sleep: Not installed
+        \u{2022} Version: \(buildVersion())
+        \u{2022} Website: https://ai2sw.info
+        """
+    let text = [
+        "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
+        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...", "open_menu": "Open menu",
+        "quit": "Quit", "error": "", "tooltip": tooltip, "cycle_preview": "Cycle TV",
+        "log_title": "ai2sw.log", "log_text": "", "version": buildVersion(),
+        "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website",
+        "corner_help": "Prevent corner sleep: Install",
+    ]
+    let flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
+                 "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
+                 "corner_installed": false, "corner_on": true]
+    view.render(text: text, flags: flags)
+    let buttonFrame = anchor.convertToScreen(view.button.convert(view.button.bounds, to: nil))
+    let center = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+    let outside = NSPoint(x: center.x, y: buttonFrame.minY - 5)
+    pointer.location = outside
+    let beforeIdle = samples
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.32))
+    let idleSamples = samples - beforeIdle
+    try require((1...2).contains(idleSamples), "HoverIdleCadence: expected one or two outside samples in 320 ms, got \(idleSamples)")
+    guard let idleTimer = hoverTimer, idleTimer.isValid else {
+        throw MenuContractFailure.failed("StatusHoverPopup: outside sampling must stay available")
+    }
+    let idleInterval = idleTimer.timeInterval
+    // Measure real idle callbacks, then drive the same timer handler without waiting for its cadence.
+    runHoverTimer = false
+    idleTimer.fireDate = .distantFuture
+    let keyBefore = NSApplication.shared.keyWindow
+    let activeBefore = NSApplication.shared.isActive
+    pointer.location = center
+    try sample()
+    try require((hoverTimer?.timeInterval ?? .infinity) < idleInterval,
+                "entering the TV must switch to responsive polling")
+    try sample(after: 0.3)
+    try require(visiblePopup() == nil, "a popup appeared before the hover dwell")
+    try sample(after: 0.55)
+    guard let panel = visiblePopup(),
+          let label = panel.contentView?.subviews.compactMap({ $0 as? NSTextField }).first else {
+        throw MenuContractFailure.failed("StatusHoverPopup: no AppKit popup label appeared after the fixture pointer dwelled over the TV")
+    }
+    let top = min(buttonFrame.minY, display.visibleFrame.maxY)
+    try require(display.visibleFrame.contains(panel.frame) && panel.frame.maxX == display.visibleFrame.maxX &&
+                panel.frame.maxY <= top && top - panel.frame.maxY <= 4,
+                "popup \(panel.frame) must stay just below the button \(buttonFrame), inside the display")
+    try require(label.stringValue == tooltip, "the popup must show the exact projected lines")
+    try require(!label.isEditable && !label.isSelectable, "the popup label must be read-only and nonselectable")
+    try require(panel.contentView?.bounds.contains(label.frame) == true,
+                "popup label \(label.frame) must fit inside \(String(describing: panel.contentView?.bounds))")
+    try require(view.button.accessibilityHelp() == tooltip && view.button.toolTip == nil &&
+                view.statusLine.toolTip == tooltip, "the TV must keep the same AX help without a native tooltip")
+    try require(panel.alphaValue == 0 && panel.ignoresMouseEvents && !panel.canBecomeKey &&
+                !panel.canBecomeMain && !panel.isKeyWindow && !panel.isMainWindow &&
+                NSApplication.shared.keyWindow === keyBefore && NSApplication.shared.isActive == activeBefore,
+                "the invisible popup must not become key, activate the app, or intercept the mouse")
+    print("Given a projected tooltip, When the fixture pointer dwells, Then four lines appear without focus or input capture at \(panel.frame) below \(buttonFrame)")
+
+    var updated = text
+    let updatedTooltip = tooltip.replacingOccurrences(of: "No Sleep: Off", with: "No Sleep: On")
+    updated["tooltip"] = updatedTooltip
+    view.render(text: updated, flags: flags)
+    try sample()
+    try require(visiblePopup() === panel && label.stringValue == updatedTooltip &&
+                view.button.accessibilityHelp() == updatedTooltip,
+                "an open popup must follow the latest projected text")
+    pointer.location = outside
+    try sample()
+    try require(!panel.isVisible && hoverTimer?.timeInterval == idleInterval,
+                "leaving the TV must hide the popup and return to idle cadence")
+    pointer.location = center
+    pointer.buttons = 2
+    try sample(after: 1)
+    try sample(after: 1)
+    try require(!panel.isVisible, "the popup must not show while a button is held")
+    pointer.buttons = 0
+    try sample()
+    try require(!panel.isVisible, "release must start a fresh dwell")
+    try sample(after: 0.85)
+    try require(panel.isVisible, "the popup must return after a fresh dwell")
+
+    guard let down = NSEvent.mouseEvent(
+        with: .leftMouseDown, location: anchor.convertPoint(fromScreen: center), modifierFlags: [],
+        timestamp: pointer.uptime, windowNumber: anchor.windowNumber, context: nil,
+        eventNumber: 1, clickCount: 1, pressure: 1
+    ) else {
+        throw MenuContractFailure.failed("Cannot construct the local status press")
+    }
+    pointer.buttons = 1
+    NSApplication.shared.sendEvent(down)
+    try require(!panel.isVisible, "status Down must hide the popup before the next timer sample")
+    pointer.buttons = 0
+    let releaseDeadline = DispatchTime.now() + .seconds(1)
+    while inputs.isEmpty && DispatchTime.now() < releaseDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    try sample()
+    try require(!panel.isVisible && inputs == [.toggle], "release must toggle once and leave the popup hidden")
+    try sample(after: 0.85)
+    try require(panel.isVisible, "the popup must return after the click")
+    try require(view.button.accessibilityCustomActions()?.first?.handler?() == true &&
+                view.popover.isShown && view.popover.contentViewController?.view.window?.alphaValue == 0 &&
+                !panel.isVisible, "opening the invisible dropdown must hide the popup")
+    try sample()
+    try sample(after: 1)
+    try require(view.popover.isShown && !panel.isVisible, "the popup must stay hidden while the dropdown is open")
+    view.popover.close()
+    try sample()
+    try sample(after: 0.85)
+    try require(panel.isVisible && inputs == [.toggle, .queryCorners],
+                "hover must resume after dismissal without sending any new actions")
+
+    let observed = ObservedMenu()
+    observed.attach(view)
+    var rejected = flags
+    rejected["termination_failed"] = true
+    observed.observed(text: updated, flags: flags)
+    observed.observed(text: updated, flags: rejected)
+    view.quit()
+    try require(!panel.isVisible && inputs == [.toggle, .queryCorners, .quit], "Quit must hide the panel and send one intent")
+    let beforePending = samples
+    try drainMainQueue(after: "a pre-Quit render and an earlier rejection")
+    try require(hoverTimer?.isValid != true && samples == beforePending && !panel.isVisible,
+                "HoverPendingQuit: pre-Quit renders must not schedule a timer")
+
+    var admitted = flags
+    admitted["quit_enabled"] = false
+    observed.receive(text: updated, flags: admitted)
+    observed.receive(text: updated, flags: rejected)
+    try sample()
+    try require(!panel.isVisible, "Rust's rejection of the current Quit must start a fresh dwell")
+    try sample(after: 0.85)
+    try require(panel.isVisible, "hover must resume after Rust rejects the current Quit")
+
+    view.render(text: [:], flags: ["terminate": true])
+    try require(!panel.isVisible && hoverTimer?.isValid != true && exits == 1,
+                "the terminal render must hide the popup and stop the timer")
+    print("Given a pointer outside the TV, When the native run loop idles, Then it samples only at the slower cadence (\(idleSamples) in 320 ms)")
+    print("Given a pending Quit, When pre-Quit renders arrive, Then hover stays suspended until Rust rejects the current Quit")
+    print("Given a shown status popup, When the pointer leaves, presses, opens the dropdown, or the renderer shuts down, Then the popup hides without changing intent routing")
 }
 
 @MainActor
