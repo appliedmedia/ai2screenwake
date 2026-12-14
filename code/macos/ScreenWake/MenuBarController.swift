@@ -531,7 +531,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if hasProjection && toggleEnabled { emit(.toggle) }
     }
 
-    func render(text: [String: String], flags: [String: Bool], setupAdmission: (() -> Bool)? = nil) {
+    func render(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
         if flags["terminate"] == true {
             cancelPress()
             hasProjection = false
@@ -631,7 +631,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             logWindow?.orderOut(nil)
         }
         if flags["setup_visible"] == true {
-            presentSetup(text: text, open: flags["open_setup"] == true, admission: setupAdmission)
+            presentSetup(text: text, open: flags["open_setup"] == true, delivery: setup)
         } else {
             stopSetup()
         }
@@ -642,7 +642,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         setupWindow?.orderOut(nil)
     }
 
-    private func presentSetup(text: [String: String], open: Bool, admission: (() -> Bool)?) {
+    private func presentSetup(text: [String: String], open: Bool, delivery: SetupDelivery?) {
         guard let value = text["setup_session"], let session = UInt64(value),
               let instruction = text["setup_instruction"], let dragLabel = text["setup_drag_label"],
               let message = text["setup_message"], let title = text["setup_title"] else {
@@ -650,7 +650,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             return
         }
         if open {
-            if let admission, !admission() {
+            if let delivery, !delivery.begin() {
                 stopSetup()
                 return
             }
@@ -690,8 +690,13 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             window.title = title
             let opened = openURL(url)
             layoutSetup(anchor: opened ? settingsWindow() : nil)
-            if displaySurfaces {
-                window.makeKeyAndOrderFront(nil)
+            if delivery?.isCancelled == true {
+                stopSetup()
+            } else if displaySurfaces {
+                window.orderFrontRegardless()
+                if NSApplication.shared.isActive {
+                    window.makeKey()
+                }
             }
             emit(.setupOpened(session: session, opened: opened))
         }

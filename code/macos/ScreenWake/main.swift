@@ -1,29 +1,33 @@
 // main.swift Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 import AppKit
 
-// Only revokes in-flight native queue work from Rust's logged cancellation instruction.
-private final class SetupDelivery: @unchecked Sendable {
+// A logged cancellation can revoke native setup even after admission.
+final class SetupDelivery: @unchecked Sendable {
+    private enum State {
+        case pending, admitted, cancelled
+    }
+
     private let lock = NSLock()
-    private var pending = true
+    private var state: State = .pending
 
     func cancel() {
-        lock.lock()
-        pending = false
-        lock.unlock()
+        lock.withLock { state = .cancelled }
     }
 
     func begin() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let admitted = pending
-        pending = false
-        return admitted
+        lock.withLock {
+            guard state == .pending else { return false }
+            state = .admitted
+            return true
+        }
     }
+
+    var isCancelled: Bool { lock.withLock { state == .cancelled } }
 }
 
 final class ObservedMenu: NativeObserver, @unchecked Sendable {
     @MainActor private weak var controller: MenuBarController?
-    @MainActor private var pending: (text: [String: String], flags: [String: Bool], setupAdmission: (() -> Bool)?)?
+    @MainActor private var pending: (text: [String: String], flags: [String: Bool], setup: SetupDelivery?)?
     @MainActor var onTermination: (() -> Void)?
     @MainActor var onTerminationRejected: (() -> Void)?
     private let deliveryLock = NSLock()
@@ -34,20 +38,20 @@ final class ObservedMenu: NativeObserver, @unchecked Sendable {
         self.controller = controller
         if let pending {
             self.pending = nil
-            controller.render(text: pending.text, flags: pending.flags, setupAdmission: pending.setupAdmission)
+            controller.render(text: pending.text, flags: pending.flags, setup: pending.setup)
         }
     }
 
     @MainActor
-    func receive(text: [String: String], flags: [String: Bool], setupAdmission: (() -> Bool)? = nil) {
+    func receive(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
         if flags["terminate"] == true {
             onTermination?()
         } else {
             if flags["termination_failed"] == true { onTerminationRejected?() }
             if let controller {
-                controller.render(text: text, flags: flags, setupAdmission: setupAdmission)
+                controller.render(text: text, flags: flags, setup: setup)
             } else {
-                pending = (text, flags, setupAdmission)
+                pending = (text, flags, setup)
             }
         }
     }
@@ -67,9 +71,7 @@ final class ObservedMenu: NativeObserver, @unchecked Sendable {
         let setup = flags["setup_visible"] == true ? setupDelivery : nil
         deliveryLock.unlock()
         DispatchQueue.main.async { [weak self] in
-            self?.receive(text: text, flags: flags, setupAdmission: setup.map { delivery in
-                { delivery.begin() }
-            })
+            self?.receive(text: text, flags: flags, setup: setup)
         }
     }
 }
