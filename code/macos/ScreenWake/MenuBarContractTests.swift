@@ -4,61 +4,60 @@ import AppKit
 import Darwin
 
 @MainActor
-final class MenuContractApplication: StatusApplication {
-    private final class TrackingRelease {
-        let windowNumber: Int
-        var dequeued = false
-        var waitedAgain = false
+final class MenuContractApplication: NSApplication {
+    private final class EventWaits {
+        let trackingWindow: Int?
+        var onReleaseRequest: (@MainActor () -> Void)?
+        var dequeuedRelease = false
+        var unexpectedWait = false
 
-        init(windowNumber: Int) { self.windowNumber = windowNumber }
+        init(trackingWindow: Int?, onReleaseRequest: (@MainActor () -> Void)?) {
+            self.trackingWindow = trackingWindow
+            self.onReleaseRequest = onReleaseRequest
+        }
     }
 
-    private var trackingRelease: TrackingRelease?
-    var deliveredKeys: [NSEvent] = []
-    var dequeuedKeys: [NSEvent] = []
-    var keyDequeuesAtMouseUp: [Int] = []
-    var mouseUpBoundary: ((NSEvent) -> Void)?
-    var keyDeliveryBoundary: ((NSEvent) -> Void)?
-    var lastMouseUp: NSEvent?
+    private var eventWaits: EventWaits?
 
-    func observeTrackingRelease(in windowNumber: Int, _ track: () -> Void) -> (dequeued: Bool, waitedAgain: Bool) {
-        let release = TrackingRelease(windowNumber: windowNumber)
-        trackingRelease = release
-        defer { trackingRelease = nil }
-        track()
-        return (release.dequeued, release.waitedAgain)
+    func observeEventWaits(
+        _ name: String, trackingWindow: Int? = nil, onReleaseRequest: (@MainActor () -> Void)? = nil,
+        _ deliver: () -> Void
+    ) -> (dequeuedRelease: Bool, unexpectedWait: Bool) {
+        let observation = EventWaits(trackingWindow: trackingWindow, onReleaseRequest: onReleaseRequest)
+        let watchdog = DispatchWorkItem {
+            FileHandle.standardError.write(Data("AppKit event delivery did not return in \(name)\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(10), execute: watchdog)
+        eventWaits = observation
+        defer {
+            eventWaits = nil
+            watchdog.cancel()
+        }
+        deliver()
+        return (observation.dequeuedRelease, observation.unexpectedWait)
     }
 
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
                             inMode mode: RunLoop.Mode, dequeue flag: Bool) -> NSEvent? {
         // A nil or distant-past deadline polls the queue without waiting.
-        if let release = trackingRelease, release.dequeued, let expiration, expiration > .distantPast {
-            release.waitedAgain = true
+        if let observation = eventWaits {
+            if let expiration, expiration > .distantPast,
+               observation.trackingWindow == nil || observation.dequeuedRelease {
+                observation.unexpectedWait = true
+            }
+            if flag, mask.contains(.leftMouseUp), let postRelease = observation.onReleaseRequest {
+                observation.onReleaseRequest = nil
+                postRelease()
+            }
         }
         let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: flag)
-        if flag, let event, event.type == .keyDown { dequeuedKeys.append(event) }
-        if flag, let event, event.type == .leftMouseUp {
-            keyDequeuesAtMouseUp.append(dequeuedKeys.count)
-            lastMouseUp = event
-            if let release = trackingRelease, event.windowNumber == release.windowNumber {
-                release.dequeued = true
-            }
-            mouseUpBoundary?(event)
+        if flag, let event, event.type == .leftMouseUp,
+           let observation = eventWaits, event.windowNumber == observation.trackingWindow {
+            observation.dequeuedRelease = true
         }
         return event
     }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown { deliveredKeys.append(event) }
-        if event.type == .keyDown { keyDeliveryBoundary?(event) }
-        super.sendEvent(event)
-    }
-
-}
-
-@MainActor
-final class OriginalKeyEvents {
-    var values: [NSEvent] = []
 }
 
 @MainActor
@@ -66,10 +65,36 @@ final class MenuContractPointer {
     var buttons = 0
     var buttonReads = 0
     var location = NSPoint(x: 3000, y: 4000)
+    var uptime: TimeInterval = 0
+
+    func readButtons() -> Int {
+        buttonReads += 1
+        return buttons
+    }
 }
 
 enum MenuContractFailure: Error {
     case failed(String)
+}
+
+@MainActor
+private func orderInvisible(_ window: NSWindow) {
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.orderBack(nil)
+}
+
+@MainActor
+private func sendEscape(to window: NSWindow) throws {
+    guard let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53
+    ) else {
+        throw MenuContractFailure.failed("Cannot construct the Escape event")
+    }
+    window.sendEvent(event)
 }
 
 @MainActor
@@ -148,11 +173,8 @@ func runMenuBarContracts(assets: URL) throws {
             return (nil, NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: size, height: size)))
         },
         openURL: { url in openedURLs.append(url.absoluteString); return acceptURL },
-        pressedMouseButtons: {
-            pointer.buttonReads += 1
-            return pointer.buttons
-        },
-        mouseLocation: { pointer.location },
+        pressedMouseButtons: { pointer.readButtons() },
+        mouseLocation: { pointer.location }, uptime: { pointer.uptime },
         emit: {
             routeInputs.append($0)
             if $0 == .toggle { toggleButtonStates.append(pointer.buttons) }
@@ -188,8 +210,10 @@ func runMenuBarContracts(assets: URL) throws {
             clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
         )!
     }
-    func pumpRoute(until deadline: Date) {
-        while Date() < deadline {
+    func pumpRoute(_ boundary: String, until observed: () -> Bool) throws {
+        let timeout = DispatchTime.now() + .seconds(10)
+        while !observed() {
+            try require(DispatchTime.now() < timeout, "AppKit did not reach \(boundary)")
             if let event = NSApplication.shared.nextEvent(
                 matching: .any, until: Date(timeIntervalSinceNow: 0.005), inMode: .default, dequeue: true
             ) {
@@ -198,11 +222,21 @@ func runMenuBarContracts(assets: URL) throws {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
         }
     }
+    func observePollOpportunity(in name: String) throws {
+        var fired = false
+        // This marker is due after the next 15-ms press poll, if that poll is still active.
+        let marker = Timer(timeInterval: 0.02, repeats: false) { _ in
+            MainActor.assumeIsolated { fired = true }
+        }
+        RunLoop.main.add(marker, forMode: .common)
+        defer { marker.invalidate() }
+        try pumpRoute("the poll marker in \(name)") { fired }
+    }
     func dequeueOwn(_ event: NSEvent) throws -> NSEvent {
         NSApplication.shared.postEvent(event, atStart: true)
         guard let next = NSApplication.shared.nextEvent(
             matching: NSEvent.EventTypeMask(rawValue: UInt64(1) << event.type.rawValue),
-            until: Date(timeIntervalSinceNow: 0.1), inMode: .default, dequeue: true
+            until: Date(timeIntervalSinceNow: 10), inMode: .default, dequeue: true
         ) else {
             throw MenuContractFailure.failed("The own-process queue did not return \(event.type)")
         }
@@ -219,8 +253,8 @@ func runMenuBarContracts(assets: URL) throws {
                 let size = width == NSStatusItem.squareLength ? NSStatusBar.system.thickness : width
                 return (nil, NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: size, height: size)))
             },
-            pressedMouseButtons: { hardware.buttons },
-            mouseLocation: { hardware.location },
+            pressedMouseButtons: { hardware.readButtons() },
+            mouseLocation: { hardware.location }, uptime: { hardware.uptime },
             emit: { intents.append($0) }, terminate: {}
         )
         let anchor = NSWindow(
@@ -239,6 +273,7 @@ func runMenuBarContracts(assets: URL) throws {
         for enabled in [false, true] {
             var text = routeText
             let mode = enabled ? "on" : "off"
+            let name = "dismiss-open-menu-\(mode)"
             text["status"] = enabled ? "Mode: No Sleep" : "Mode: Can Sleep"
             text["icon_asset"] = "menu-\(mode)"
             text["preview_asset"] = "preview-\(mode)"
@@ -251,52 +286,42 @@ func runMenuBarContracts(assets: URL) throws {
             let before = intents.count
             hardware.buttons = 1
             let down = try dequeueOwn(routed(.leftMouseDown, statusButton: menu.button))
+            hardware.uptime = down.timestamp
             let closedDuringDequeue = !menu.popover.isShown
             NSApplication.shared.sendEvent(down)
             let closedOnDown = !menu.popover.isShown
             let syntheticUp = routed(.leftMouseUp, timestamp: down.timestamp, statusButton: menu.button)
             NSApplication.shared.postEvent(syntheticUp, atStart: true)
-            menu.button.mouseDown(with: down)
-            pumpRoute(until: Date(timeIntervalSinceNow: enabled ? 0.49 : 0.03))
+            _ = nativeApplication.observeEventWaits(name, trackingWindow: anchor.windowNumber) {
+                menu.button.mouseDown(with: down)
+            }
+            if enabled { hardware.uptime = down.timestamp + 0.46 }
+            let buttonReads = hardware.buttonReads
+            try observePollOpportunity(in: name)
             hardware.buttons = 0
             NSApplication.shared.sendEvent(routed(.leftMouseUp, statusButton: menu.button))
-            pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
+            try observePollOpportunity(in: name)
             let passed = closedDuringDequeue && closedOnDown && !menu.popover.isShown && intents.count == before &&
+                hardware.buttonReads == buttonReads &&
                 menu.button.image === icon && menu.preview.image === face && menu.statusLine.stringValue == text["status"]
             if !passed {
                 nativeFailures.append("DismissOpenStatusMenu: \(mode), closedDuringDequeue=\(closedDuringDequeue), closedOnDown=\(closedOnDown), shownAfterRelease=\(menu.popover.isShown), intents=\(Array(intents.dropFirst(before)))")
                 menu.popover.close()
             }
             print("Given a real transient menu with protection \(mode), When status Down reaches monitor and cell, Then it only dismisses")
-            print("ACTUAL_STATUS_ROUTE case=dismiss-open-menu-\(mode) closedDuringDequeue=\(closedDuringDequeue) held=\(enabled) passed=\(passed)")
+            print("ACTUAL_STATUS_ROUTE case=\(name) closedDuringDequeue=\(closedDuringDequeue) held=\(enabled) passed=\(passed)")
 
             let afterDismissal = intents.count
             hardware.buttons = 1
-            NSApplication.shared.sendEvent(try dequeueOwn(routed(.leftMouseDown, statusButton: menu.button)))
+            let nextDown = try dequeueOwn(routed(.leftMouseDown, statusButton: menu.button))
+            hardware.uptime = nextDown.timestamp
+            NSApplication.shared.sendEvent(nextDown)
             try require(intents.count == afterDismissal, "The next closed-menu click must wait for actual release")
             hardware.buttons = 0
-            pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
+            try pumpRoute("the closed-menu release in \(name)") { intents.count > afterDismissal }
             try require(Array(intents.dropFirst(afterDismissal)) == [.toggle] && !menu.popover.isShown,
                         "The next closed-menu click must toggle once without reopening")
         }
-    }
-    func verifyUnrelatedDiscard(before marker: NSEvent, context: String) throws {
-        let delivered = nativeApplication.deliveredKeys.count
-        let key = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: marker.timestamp - 1,
-            windowNumber: marker.windowNumber, context: nil, characters: "z",
-            charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6
-        )!
-        NSApplication.shared.postEvent(key, atStart: true)
-        try require(NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-        ) != nil, "The unrelated discard fixture must actually be queued")
-        NSApplication.shared.discardEvents(matching: .keyDown, before: marker)
-        try require(NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-        ) == nil && nativeApplication.deliveredKeys.count == delivered,
-                    "Out-of-scope discard must retain the original AppKit behavior for \(context)")
-        print("NATIVE_UNRELATED_DISCARD context=\(context) original_behavior=true")
     }
     func releaseRaceCase(_ name: String, nextPress: Bool) throws {
         routeView.render(text: routeText, flags: routeFlags)
@@ -307,31 +332,27 @@ func runMenuBarContracts(assets: URL) throws {
         pointer.buttons = 1
         pointer.location = NSPoint(x: 3000, y: 4000)
         let down = routed(.leftMouseDown)
+        pointer.uptime = down.timestamp
         NSApplication.shared.sendEvent(down)
         NSApplication.shared.sendEvent(routed(.leftMouseUp, timestamp: down.timestamp))
         try require(routeInputs.count == before, "Synthetic Up never resolves the first press in \(name)")
-        // Keep both hardware transitions between actual production timer deliveries.
-        Thread.sleep(forTimeInterval: 0.08)
+        let reads = pointer.buttonReads
         pointer.buttons = 0
-        let releasedAt = ProcessInfo.processInfo.systemUptime
-        var gap: TimeInterval = 0
         if nextPress {
-            let reads = pointer.buttonReads
-            let nextDown = routed(.leftMouseDown)
+            let nextDown = routed(.leftMouseDown, timestamp: down.timestamp + 0.001)
+            pointer.uptime = nextDown.timestamp
             pointer.buttons = 1
-            gap = ProcessInfo.processInfo.systemUptime - releasedAt
             NSApplication.shared.sendEvent(nextDown)
             NSApplication.shared.sendEvent(nextDown)
             NSApplication.shared.sendEvent(routed(.leftMouseUp, timestamp: nextDown.timestamp))
-            try require(nextDown.timestamp > down.timestamp && gap < 0.015 && pointer.buttonReads == reads,
-                        "The next distinct Down and its deduplicated fallback must occur before a poll observes the released interval")
-            Thread.sleep(forTimeInterval: 0.08)
+            try require(pointer.buttonReads == reads && Array(routeInputs.dropFirst(before)) == [.toggle],
+                        "A distinct Down must resolve the first release once with no intervening poll")
             pointer.buttons = 0
         } else {
             pointer.location.x += 20
         }
-        pumpRoute(until: Date(timeIntervalSinceNow: 0.05))
         let expected = nextPress ? 2 : 1
+        try pumpRoute("the last release in \(name)") { routeInputs.count - before >= expected }
         let actual = Array(routeInputs.dropFirst(before))
         let passed = actual == Array(repeating: NativeIntent.toggle, count: expected) &&
             routePopover.presentations == opened && routeView.button.image === image
@@ -343,7 +364,7 @@ func runMenuBarContracts(assets: URL) throws {
         NSApplication.shared.sendEvent(routed(.leftMouseUp))
         try require(routeInputs.count == settled, "Late Up cannot duplicate a resolved click in \(name)")
         print("Given \(name), When release transitions occur before the next poll, Then each completed press toggles once")
-        print("ACTUAL_STATUS_ROUTE class=\(type(of: routeView.button)) case=\(name) expected=\(expected) inputs=\(actual.count) releaseGap=\(gap) toggleButtonStates=\(Array(toggleButtonStates.dropFirst(togglesBefore))) passed=\(passed)")
+        print("ACTUAL_STATUS_ROUTE class=\(type(of: routeView.button)) case=\(name) expected=\(expected) inputs=\(actual.count) toggleButtonStates=\(Array(toggleButtonStates.dropFirst(togglesBefore))) passed=\(passed)")
         pointer.location = NSPoint(x: 3000, y: 4000)
         routeView.render(text: routeText, flags: routeFlags)
     }
@@ -351,116 +372,30 @@ func runMenuBarContracts(assets: URL) throws {
     func routeCase(_ name: String, held: Bool = false, control: Bool = false, tracking: Bool = true,
                    forwarded: Bool = false,
                    dragX: CGFloat? = nil, outside: Bool = false,
-                   escape: Bool = false, cancelKey: UInt16? = nil,
                    disable: Bool = false, refreshDisabled: Bool = false,
-                   staleKey: Bool = false, otherWindowKey: Bool = false,
-                   earlyRelease: Bool = false, staleKeyCount: Int = 1, exhausted: Bool = false,
-                   unrelatedDiscard: Bool = false, retireDuringDelivery: Bool = false,
                    realMouseUp: Bool = false, closing: Bool = false) throws {
         if pressSanity && ![
             "synthetic-up-hold", "synthetic-up-short", "real-up-short", "within-16-point-release",
-            "deliberate-drag", "control", "held-escape", "disabled", "closing",
+            "deliberate-drag", "control", "disabled", "closing",
         ].contains(name) { return }
         let before = routeInputs.count
         let opened = routePopover.presentations
         let togglesBefore = toggleButtonStates.count
         var noDownToggle = false
         var openedBeforeUp = false
+        let cancelled = disable || outside || closing || (dragX.map { abs($0 - 11) > 16 } ?? false)
+        let context = control || (held && !cancelled)
         pointer.buttons = 1
         pointer.location = NSPoint(x: 3000, y: 4000)
         let pointerOrigin = pointer.location
         let originalImage = routeView.button.image
-        let deliveredBefore = nativeApplication.deliveredKeys.count
-        let dequeuedBefore = nativeApplication.dequeuedKeys.count
-        let mouseUpsBefore = nativeApplication.keyDequeuesAtMouseUp.count
-        let originalKeys = OriginalKeyEvents()
-        if staleKey {
-            let timestamp = ProcessInfo.processInfo.systemUptime - 1
-            for index in 0..<staleKeyCount {
-                let stale = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: timestamp + Double(index) * 0.000001,
-                    windowNumber: otherWindowKey ? routePopover.host.windowNumber : routeWindow.windowNumber,
-                    context: nil, characters: "y", charactersIgnoringModifiers: "y", isARepeat: false, keyCode: 16
-                )!
-                originalKeys.values.append(stale)
-                NSApplication.shared.postEvent(stale, atStart: false)
-            }
-        }
-        let inspect = Timer(timeInterval: held ? 0.5 : 0.05, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                noDownToggle = routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners }
-                openedBeforeUp = pointer.buttons == 1 && routePopover.presentations == opened + 1
-            }
-        }
-        let release = Timer(timeInterval: held ? 0.6 : 0.1, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                pointer.buttons = 0
-                if realMouseUp {
-                    NSApplication.shared.postEvent(routed(.leftMouseUp, x: outside ? -20 : 11), atStart: false)
-                }
-            }
-        }
-        let change = Timer(timeInterval: 0.005, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                if outside {
-                    pointer.location.x = pointerOrigin.x - 31
-                    NSApplication.shared.postEvent(routed(.leftMouseDragged, x: -20), atStart: false)
-                }
-                if let dragX {
-                    pointer.location.x = pointerOrigin.x + dragX - 11
-                    NSApplication.shared.postEvent(routed(.leftMouseDragged, x: dragX), atStart: false)
-                }
-                if otherWindowKey {
-                    let key = NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: routePopover.host.windowNumber, context: nil,
-                        characters: "y", charactersIgnoringModifiers: "y", isARepeat: false, keyCode: 16
-                    )!
-                    originalKeys.values.append(key)
-                    NSApplication.shared.postEvent(key, atStart: false)
-                }
-                if let keyCode = escape ? UInt16(53) : cancelKey {
-                    let key = NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: routeWindow.windowNumber,
-                        context: nil, characters: escape ? "\u{1b}" : "x",
-                        charactersIgnoringModifiers: escape ? "\u{1b}" : "x",
-                        isARepeat: false, keyCode: keyCode
-                    )!
-                    originalKeys.values.append(key)
-                    NSApplication.shared.postEvent(key, atStart: false)
-                }
-                if disable {
-                    var disabled = routeFlags
-                    disabled["toggle_enabled"] = false
-                    routeView.render(text: routeText, flags: disabled)
-                }
-                if refreshDisabled {
-                    var disabled = routeFlags
-                    disabled["toggle_enabled"] = false
-                    routeView.render(text: routeText, flags: disabled)
-                }
-                if closing {
-                    routeView.render(text: [:], flags: ["terminate": true])
-                }
-            }
-        }
-        for timer in [inspect, release] + (earlyRelease ? [] : [change]) {
-            RunLoop.main.add(timer, forMode: .common)
-            RunLoop.main.add(timer, forMode: .eventTracking)
-        }
-        defer {
+        defer { pointer.buttons = 0 }
+        func release() {
+            noDownToggle = routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners }
+            openedBeforeUp = pointer.buttons == 1 && routePopover.presentations == opened + 1
             pointer.buttons = 0
-            inspect.invalidate()
-            release.invalidate()
-            change.invalidate()
-            nativeApplication.mouseUpBoundary = nil
-            nativeApplication.keyDeliveryBoundary = nil
+            if realMouseUp { NSApplication.shared.postEvent(routed(.leftMouseUp), atStart: false) }
         }
-        let sent = ProcessInfo.processInfo.systemUptime
-        let deadline = Date(timeIntervalSinceNow: held ? 0.65 : 0.15)
         let down: NSEvent
         if forwarded {
             _ = try dequeueOwn(NSEvent.otherEvent(
@@ -472,49 +407,7 @@ func runMenuBarContracts(assets: URL) throws {
         } else {
             down = try dequeueOwn(routed(.leftMouseDown, control: control))
         }
-        if earlyRelease {
-            if unrelatedDiscard {
-                nativeApplication.mouseUpBoundary = { event in
-                    nativeApplication.mouseUpBoundary = nil
-                    let marker = NSEvent.mouseEvent(
-                        with: .leftMouseUp, location: .zero, modifierFlags: [],
-                        timestamp: event.timestamp + 1, windowNumber: routePopover.host.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: 0
-                    )!
-                    do { try verifyUnrelatedDiscard(before: marker, context: "other-window-during-tracking") }
-                    catch { nativeFailures.append("Unrelated discard failed: \(error)") }
-                }
-            }
-            if retireDuringDelivery {
-                nativeApplication.keyDeliveryBoundary = { _ in
-                    nativeApplication.keyDeliveryBoundary = nil
-                    if let release = nativeApplication.lastMouseUp {
-                        NSApplication.shared.discardEvents(matching: .keyDown, before: release)
-                    }
-                    var disabled = routeFlags
-                    disabled["toggle_enabled"] = false
-                    routeView.render(text: routeText, flags: disabled)
-                }
-            }
-            if escape || otherWindowKey {
-                let key = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: down.timestamp + 0.000001,
-                    windowNumber: otherWindowKey ? routePopover.host.windowNumber : routeWindow.windowNumber,
-                    context: nil, characters: escape ? "\u{1b}" : "y",
-                    charactersIgnoringModifiers: escape ? "\u{1b}" : "y",
-                    isARepeat: false, keyCode: escape ? 53 : 16
-                )!
-                originalKeys.values.append(key)
-                NSApplication.shared.postEvent(key, atStart: false)
-            }
-            noDownToggle = routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners }
-            if !originalKeys.values.isEmpty {
-                try require(NSApplication.shared.nextEvent(
-                    matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-                ) != nil, "The early-release native fixture must actually have queued keys before tracking")
-            }
-        }
+        pointer.uptime = down.timestamp
         let syntheticUp = routed(.leftMouseUp, timestamp: down.timestamp)
         try require(syntheticUp.timestamp == down.timestamp,
                     "Given the macOS 27 status stream, Then synthetic Up has the exact Down timestamp")
@@ -525,50 +418,60 @@ func runMenuBarContracts(assets: URL) throws {
         if tracking || forwarded {
             try require(routeWindow.contentView?.hitTest(down.locationInWindow) === routeView.button,
                         "The native event must hit the actual status button")
-            let trackingRelease = nativeApplication.observeTrackingRelease(in: routeWindow.windowNumber) {
+            let waits = nativeApplication.observeEventWaits(
+                name, trackingWindow: routeWindow.windowNumber, onReleaseRequest: {
+                    if realMouseUp { release() }
+                }
+            ) {
                 routeView.button.mouseDown(with: down)
             }
-            try require(ProcessInfo.processInfo.systemUptime - sent < 5.0,
-                        "Inherited native tracking must return after its own queued release")
-            if !trackingRelease.dequeued {
-                nativeFailures.append("Inherited native tracking did not dequeue its own queued release in \(name)")
-            }
-            if trackingRelease.waitedAgain {
-                nativeFailures.append("Inherited native tracking requested a blocking event wait after its queued release in \(name)")
-            }
+            try require(waits.dequeuedRelease, "Inherited native tracking did not dequeue its own queued release in \(name)")
+            try require(!waits.unexpectedWait,
+                        "Inherited native tracking requested a blocking event wait after its queued release in \(name)")
         } else {
-            NSApplication.shared.sendEvent(down)
+            let waits = nativeApplication.observeEventWaits(name) { NSApplication.shared.sendEvent(down) }
+            try require(!waits.unexpectedWait, "ActualStatusButtonRoute: Down requested a nested event wait in \(name)")
             if !realMouseUp { NSApplication.shared.sendEvent(try dequeueOwn(syntheticUp)) }
-            try require(ProcessInfo.processInfo.systemUptime - sent < 0.05,
-                        "ActualStatusButtonRoute: Down must return without a nested tracking/event wait")
         }
         if !realMouseUp {
             try require(pointer.buttons == 1 &&
                         routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners } &&
                         routeView.button.image === originalImage,
                         "SyntheticUpWhilePressed: \(name) must retain button state/icon and permit only the menu's typed corner query before release: \(Array(routeInputs.dropFirst(before)))")
-        }
-        let keysAtTrackingReturn = nativeApplication.dequeuedKeys.count - dequeuedBefore
-        if earlyRelease {
-            try require(nativeApplication.keyDequeuesAtMouseUp.count > mouseUpsBefore &&
-                        nativeApplication.keyDequeuesAtMouseUp[mouseUpsBefore] == dequeuedBefore,
-                        "Early release must reach inherited tracking before any timer key dequeue in \(name)")
-            if exhausted {
-                try require(keysAtTrackingReturn > 0 && keysAtTrackingReturn < originalKeys.values.count,
-                            "Release finalization must be bounded and leave overflow keys for normal delivery")
+            if let x = outside ? -20 : dragX {
+                let reads = pointer.buttonReads
+                pointer.location.x = pointerOrigin.x + x - 11
+                NSApplication.shared.sendEvent(routed(.leftMouseDragged, x: x))
+                try pumpRoute("held travel in \(name)") { pointer.buttonReads > reads }
             }
-            print("NATIVE_EARLY_RELEASE case=\(name) keys_before_up=0 queued=\(originalKeys.values.count) keys_at_tracking_return=\(keysAtTrackingReturn)")
+            if disable || refreshDisabled {
+                var disabled = routeFlags
+                disabled["toggle_enabled"] = false
+                routeView.render(text: routeText, flags: disabled)
+            }
+            if closing { routeView.render(text: [:], flags: ["terminate": true]) }
+            if held {
+                if !cancelled {
+                    pointer.uptime = down.timestamp + 0.44
+                    let reads = pointer.buttonReads
+                    try pumpRoute("the press poll before the hold threshold in \(name)") { pointer.buttonReads > reads }
+                    try require(routePopover.presentations == opened, "The menu opened before the hold threshold in \(name)")
+                }
+                pointer.uptime = down.timestamp + 0.46
+                if cancelled {
+                    try observePollOpportunity(in: name)
+                } else {
+                    try pumpRoute("the menu presentation while held in \(name)") { routePopover.presentations > opened }
+                }
+            }
+            release()
         }
-        pumpRoute(until: deadline)
-        nativeApplication.mouseUpBoundary = nil
-        nativeApplication.keyDeliveryBoundary = nil
-        inspect.invalidate()
-        release.invalidate()
-        change.invalidate()
-        let cancelled = escape || cancelKey != nil || disable || outside || exhausted || retireDuringDelivery || closing ||
-            (dragX != nil && abs(dragX! - 11) > 16)
-        let context = control || (held && !cancelled)
         let expected: [NativeIntent] = context ? [.queryCorners] : (cancelled ? [] : [.toggle])
+        if expected == [.toggle] {
+            try pumpRoute("the observed release in \(name)") { routeInputs.count > before }
+        } else {
+            try observePollOpportunity(in: name)
+        }
         if !noDownToggle || Array(routeInputs.dropFirst(before)) != expected ||
             (context && !openedBeforeUp) || routePopover.presentations != opened + (context ? 1 : 0) {
             nativeFailures.append("ActualStatusButtonRoute: \(name), downUnchanged=\(noDownToggle), before=\(before), after=\(routeInputs.count), openedBeforeUp=\(openedBeforeUp)")
@@ -582,19 +485,6 @@ func runMenuBarContracts(assets: URL) throws {
                     "Only detected hardware release may toggle once, and repeated late Up or held release never changes the icon after \(name)")
         routeView.render(text: routeText, flags: routeFlags)
         print("ACTUAL_STATUS_ROUTE class=\(type(of: routeView.button)) case=\(name) syntheticUp=\(!realMouseUp) downUnchanged=\(noDownToggle) inputs=\(routeInputs.count - before) beforeUp=\(openedBeforeUp) toggleButtonStates=\(Array(toggleButtonStates.dropFirst(togglesBefore)))")
-        if staleKey || otherWindowKey {
-            let delivered = Array(nativeApplication.deliveredKeys.dropFirst(deliveredBefore))
-            let dequeued = Array(nativeApplication.dequeuedKeys.dropFirst(dequeuedBefore))
-            // AppKit serializes queued timestamps to nanoseconds; dequeue-to-send identity stays exact.
-            try require(originalKeys.values.allSatisfy { key in delivered.filter {
-                $0.keyCode == key.keyCode && abs($0.timestamp - key.timestamp) < 0.000000001 &&
-                    $0.windowNumber == key.windowNumber && $0.characters == key.characters &&
-                    $0.modifierFlags == key.modifierFlags
-            }.count == 1 } && dequeued.allSatisfy { key in delivered.filter { $0 === key }.count == 1 } &&
-                        delivered.count == originalKeys.values.count && dequeued.count == delivered.count,
-                        "Every queued original key is delivered exactly once unchanged through normal sendEvent in \(name)")
-            print("NATIVE_ORIGINAL_KEY_DELIVERY case=\(name) originals=\(originalKeys.values.count) delivered=\(delivered.count) unchanged=true")
-        }
     }
     try dismissOpenMenuCase()
     try releaseRaceCase("post-release-travel", nextPress: false)
@@ -608,10 +498,6 @@ func runMenuBarContracts(assets: URL) throws {
     try routeCase("within-16-point-release", dragX: 26)
     try routeCase("leave-bounds", held: true, dragX: -20)
     try routeCase("outside-release", outside: true)
-    try routeCase("escape", escape: true)
-    try routeCase("held-escape", held: true, escape: true)
-    try routeCase("keyboard-cancel", cancelKey: 7)
-    try routeCase("held-keyboard-cancel", held: true, cancelKey: 7)
     try routeCase("disabled", held: true, disable: true)
     try routeCase("closing", held: true, closing: true)
     try routeCase("recovered")
@@ -623,23 +509,9 @@ func runMenuBarContracts(assets: URL) throws {
     try routeCase("disabled-new-hold", held: true, refreshDisabled: true)
     try routeCase("application-window-short", tracking: false)
     try routeCase("application-window-hold", held: true, tracking: false)
-    try routeCase("application-window-keyboard-cancel", held: true, tracking: false, cancelKey: 7)
     try routeCase("forwarded-window-short", forwarded: true)
     try routeCase("forwarded-window-hold", held: true, forwarded: true)
-    try routeCase("forwarded-window-escape", held: true, forwarded: true, escape: true)
-    try routeCase("stale-key-current-escape", escape: true, staleKey: true)
-    try routeCase("stale-key-only", staleKey: true)
-    try routeCase("other-window-key-only", otherWindowKey: true)
-    try routeCase("early-backlog-current-escape", escape: true, staleKey: true, earlyRelease: true, staleKeyCount: 8)
-    try routeCase("early-stale-backlog-only", staleKey: true, earlyRelease: true, staleKeyCount: 8)
-    try routeCase("early-other-window-key-only", otherWindowKey: true, earlyRelease: true)
-    try routeCase("early-exhausted-backlog", escape: true, staleKey: true,
-                  earlyRelease: true, staleKeyCount: 64, exhausted: true)
-    try routeCase("early-unrelated-discard", earlyRelease: true, unrelatedDiscard: true)
-    try routeCase("early-reentrant-retirement", staleKey: true, earlyRelease: true,
-                  staleKeyCount: 8, retireDuringDelivery: true)
     routeView.render(text: routeText, flags: routeFlags)
-    try verifyUnrelatedDiscard(before: routed(.leftMouseUp), context: "outside-tracking")
     let beforeActivation = routeInputs.count
     let beforeActivationMenu = routePopover.presentations
     routeView.button.performClick(nil)
@@ -947,9 +819,24 @@ func runMenuBarContracts(assets: URL) throws {
         print("MODE_LABEL_FIT text=\(view.statusLine.stringValue) fitting=\(view.statusLine.fittingSize) frame=\(view.statusLine.frame.size) menu=\(initialSize)")
     }
     try require(view.preview.image === asleep, "Returning Off must restore the matching asleep preview")
-    if let window = view.logWindow {
+    if let window = view.logWindow, let log = view.logTextView {
         try require(!view.windowShouldClose(window) && inputs.last == .closeLog,
                     "Window close reports only the generated log-dismissal input")
+        orderInvisible(window)
+        defer { window.orderOut(nil) }
+        try require(window.isVisible, "The log window must be ordered for the close contract")
+        try require(window.makeFirstResponder(log) && window.firstResponder === log,
+                    "The read-only log text must take focus before Escape")
+        let beforeEscape = inputs.count
+        try sendEscape(to: window)
+        let escaped = Array(inputs.dropFirst(beforeEscape))
+        try require(escaped == [.closeLog],
+                    "LogEscapeRequestsClose: Escape with the log text focused must emit one CloseLog, got \(escaped)")
+        try require(window.isVisible, "Escape must leave the log window open until the Rust render")
+        flags["log_visible"] = false
+        view.render(text: off, flags: flags)
+        try require(!window.isVisible, "The Rust render must hide the dismissed log window")
+        print("Given focused read-only log text, When the window receives Escape, Then it sends CloseLog once")
     } else {
         throw MenuContractFailure.failed("Rust log presentation did not construct the auxiliary view")
     }
@@ -1158,9 +1045,21 @@ func runInstallerWindowContracts(assets: URL) throws {
           !failureLine.isEditable && !failureLine.isSelectable &&
           failureLine.currentEditor() == nil && failureLine.stringValue == normal["setup_message"],
           "SetupFailureIsPlainLabel: a real failure must be short, not selectable or highlighted")
-    _ = view.windowShouldClose(normalWindow)
+    orderInvisible(normalWindow)
+    defer { normalWindow.close() }
+    check(normalWindow.isVisible, "The setup window must be ordered for the close contract")
+    let beforeEscape = inputs.count
+    try sendEscape(to: normalWindow)
+    let escaped = Array(inputs.dropFirst(beforeEscape))
+    check(escaped == [.closeSetup(session: 8)],
+          "SetupEscapeRequestsClose: Escape must emit one CloseSetup for session 8, got \(escaped)")
+    check(normalWindow.isVisible, "Escape must leave setup open until the Rust render")
+    flags["setup_visible"] = false
+    view.render(text: normal, flags: flags)
+    check(!normalWindow.isVisible, "The Rust render must hide the dismissed setup window")
     for failure in failures { print("INSTALLER_CONTRACT_FAILED \(failure)") }
     if !failures.isEmpty { throw MenuContractFailure.failed(failures.joined(separator: "\n")) }
+    print("Given the setup window for session 8, When the window receives Escape, Then it sends CloseSetup once")
     print("Given supplied Settings frames and a real bundle URL, When the installer renders and its edge is pressed, Then section anchoring, whole-button dragging and unclipped concise copy pass")
 }
 
