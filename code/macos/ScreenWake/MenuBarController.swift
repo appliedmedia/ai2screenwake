@@ -571,7 +571,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         button.isEnabled = false
         // Forwarded status-window events need not be NSApplication.currentEvent.
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp]
+            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .otherMouseDown]
         ) { [weak self] event in
             let forward = MainActor.assumeIsolated {
                 guard let self else { return true }
@@ -627,7 +627,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let point = mouseLocation()
         let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
         if let panel = hoverPanel, panel.isVisible {
-            guard panel.contains(point, below: frame) else {
+            let otherPressOnTV = frame.contains(point) && (pressedMouseButtons() & ~0b11) != 0
+            guard panel.contains(point, below: frame), !otherPressOnTV else {
                 hideStatusHover()
                 return
             }
@@ -648,7 +649,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             return
         }
         let panel = hoverPanel ?? StatusHoverPanel(rowCount: hoverRows.count) { [weak self] intent in
-            guard let self, self.hoverRows.contains(where: { $0.intent == intent }) else { return }
+            guard let self else { return }
             self.hideStatusHover()
             self.emit(intent)
         }
@@ -788,6 +789,9 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         case .rightMouseUp:
             if inside { openMenu() }
             return nil
+        case .otherMouseDown:
+            if inside { hideStatusHover() }
+            return event
         default:
             return event
         }

@@ -35,6 +35,22 @@ Feature: Generated native menu follows observed owner state
     When the hover panel refreshes a new grant and then reads the same trust again
     Then both hover refreshes read trust without opening setup and only the grant configures the guard
 
+  @hover_links @hover_triad
+  Scenario: A queued hover Install cannot open setup after an observed grant
+    Given a controlled Accessibility setup owner that is Off
+    When the queued hover Install arrives after a fresh grant
+    Then the stale Install is logged without opening setup or changing the preference
+    When a new hover Install arrives after trust is revoked
+    Then exactly one native setup effect opens for the eligible retry
+
+  @hover_links @hover_triad
+  Scenario: First denied hover does not retry the optional guard after basic On
+    Given a controlled Accessibility setup owner that is On
+    When the hover panel refreshes denied corner trust
+    Then hover shows the denial without retrying the guard
+    When the menu refreshes its corner authorization
+    Then the ordinary menu still configures the guard once
+
   @hover_links @real_host
   Scenario: The hover panel names the owner log before the first export
     Given an actual generated native host is observed

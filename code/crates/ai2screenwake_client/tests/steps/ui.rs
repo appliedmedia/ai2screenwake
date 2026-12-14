@@ -1038,6 +1038,132 @@ fn hover_trust_without_reconfiguration(world: &mut Menu) {
     );
 }
 
+#[when("the queued hover Install arrives after a fresh grant")]
+fn queued_hover_install_after_grant(world: &mut Menu) {
+    let queued = world
+        .bus
+        .as_ref()
+        .unwrap()
+        .prepare::<Ui::Accessibility::Setup::Activated>(Empty {})
+        .unwrap();
+    corner_trust(world, "granted".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    assert!(last(world).flags["corner_installed"]);
+    bus.emit_prepared(queued);
+}
+
+#[then("the stale Install is logged without opening setup or changing the preference")]
+fn stale_hover_install_is_rejected(world: &mut Menu) {
+    let entries = world.queue_trace.0.lock().unwrap();
+    let grant = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Changed>()
+                .unwrap()
+                .is_some_and(|control| control.trusted == Some(true))
+        })
+        .unwrap();
+    let install = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Setup::Activated>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    assert!(
+        grant < install,
+        "the owner must already have observed the grant"
+    );
+    let frames = world.view.0.lock().unwrap();
+    assert!(
+        frames.iter().all(|frame| {
+            !frame.flags["open_setup"] && !frame.flags["setup_visible"] && frame.flags["corner_on"]
+        }),
+        "the queued Install must not open settings or toggle the corner preference"
+    );
+    let correlation = entries[install].correlation().unwrap();
+    assert!(entries[install + 1..].iter().any(|entry| {
+        entry.correlation().unwrap() == correlation
+            && entry
+                .payload::<Error::Native::Corners::Occurred>()
+                .unwrap()
+                .is_some_and(|fault| fault.fault_code == "accessibility_setup_already_trusted")
+    }));
+}
+
+#[when("a new hover Install arrives after trust is revoked")]
+fn hover_install_after_revocation(world: &mut Menu) {
+    corner_trust(world, "denied".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
+}
+
+#[then("exactly one native setup effect opens for the eligible retry")]
+fn eligible_hover_install_opens(world: &mut Menu) {
+    let frames = world.view.0.lock().unwrap();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame.flags["open_setup"])
+            .count(),
+        1,
+        "the rejected request must not hold the next setup delivery"
+    );
+    assert!(frames.last().unwrap().flags["setup_visible"]);
+}
+
+#[when("the hover panel refreshes denied corner trust")]
+fn inspect_denied_corner_trust(world: &mut Menu) {
+    world
+        .bus
+        .as_ref()
+        .unwrap()
+        .emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+}
+
+fn corner_configure_count(world: &Menu) -> usize {
+    world
+        .queue_trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some()
+        })
+        .count()
+}
+
+#[then("hover shows the denial without retrying the guard")]
+fn inspect_denial_does_not_retry(world: &mut Menu) {
+    let frame = last(world);
+    assert_eq!(frame.text["status"], "Mode: No Sleep");
+    assert_eq!(frame.text["hover_corner_value"], "Click to install");
+    assert!(
+        world.queue_trace.0.lock().unwrap().iter().any(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Lost>()
+                .unwrap()
+                .is_some_and(|loss| loss.fault.fault_code == "corner_accessibility_required")
+        }),
+        "basic On must already have encountered the denied optional guard"
+    );
+    assert_eq!(corner_configure_count(world), 0);
+}
+
+#[then("the ordinary menu still configures the guard once")]
+fn ordinary_denied_menu_configures(world: &mut Menu) {
+    assert_eq!(corner_configure_count(world), 1);
+}
+
 #[then(expr = "the corner icon offers {word} without Settings effects or basic assertion work")]
 fn corner_control_state(world: &mut Menu, state: String) {
     let frame = last(world);
@@ -1681,6 +1807,12 @@ fn granted_setup(world: &mut Menu) {
     bus.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession {
         session: world.setup_session,
     });
+    world
+        .setup_power
+        .corners
+        .trusted
+        .store(false, Ordering::SeqCst);
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
     bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
     let reopened = last(world).text["setup_session"].parse::<u64>().unwrap();
     assert!(reopened > world.setup_session);

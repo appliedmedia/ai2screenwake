@@ -117,6 +117,14 @@ impl ObservationSink for RenderSink {
         {
             activation
                 .get_or_insert((envelope.correlation().expect("canonical correlation"), None));
+        } else if let Some((origin, None)) = activation.as_ref()
+            && envelope
+                .payload::<Error::Native::Corners::Occurred>()
+                .expect("canonical corner error")
+                .is_some()
+            && *origin == envelope.correlation().expect("canonical correlation")
+        {
+            *activation = None;
         }
         if envelope
             .payload::<Power::Session::Protection::TurnOff>()

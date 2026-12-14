@@ -892,6 +892,19 @@ func runMenuBarContracts(assets: URL) throws {
 }
 
 @MainActor
+private final class HoverContractAnchor: NSWindow {
+    private(set) var otherDown: NSEvent?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .otherMouseDown {
+            otherDown = event
+        } else {
+            super.sendEvent(event)
+        }
+    }
+}
+
+@MainActor
 func runStatusHoverContracts(assets: URL) throws {
     guard let application = MenuContractApplication.shared as? MenuContractApplication else {
         throw MenuContractFailure.failed("Status hover contracts require the nonpresenting contract application")
@@ -934,7 +947,7 @@ func runStatusHoverContracts(assets: URL) throws {
             }
         }, terminate: { exits += 1 }
     )
-    let anchor = NSWindow(
+    let anchor = HoverContractAnchor(
         contentRect: NSRect(x: display.visibleFrame.maxX - 24, y: display.frame.maxY - 28, width: 24, height: 28),
         styleMask: .borderless, backing: .buffered, defer: false
     )
@@ -1086,6 +1099,30 @@ func runStatusHoverContracts(assets: URL) throws {
     try sample(after: 0.85)
     try require(panel.isVisible, "the popup must return after a fresh dwell")
 
+    guard let middleDown = NSEvent.mouseEvent(
+        with: .otherMouseDown, location: anchor.convertPoint(fromScreen: center), modifierFlags: [],
+        timestamp: pointer.uptime, windowNumber: anchor.windowNumber, context: nil,
+        eventNumber: 4, clickCount: 1, pressure: 1
+    ) else {
+        throw MenuContractFailure.failed("Cannot construct the local middle-button press")
+    }
+    let beforeMiddle = inputs
+    pointer.buttons = 4
+    application.sendEvent(middleDown)
+    try require(!panel.isVisible && anchor.otherDown === middleDown && inputs == beforeMiddle,
+                "HoverOtherButton: a middle-button Down must dismiss before forwarding unchanged")
+    pointer.buttons = 0
+    try sample()
+    try sample(after: 0.85)
+    try require(panel.isVisible, "the popup must return after the middle button is released")
+    pointer.buttons = 4
+    try sample()
+    try require(!panel.isVisible && userInputs.isEmpty,
+                "HoverOtherButton: the TV must also dismiss on a polled other press")
+    pointer.buttons = 0
+    try sample()
+    try sample(after: 0.85)
+
     guard let down = NSEvent.mouseEvent(
         with: .leftMouseDown, location: anchor.convertPoint(fromScreen: center), modifierFlags: [],
         timestamp: pointer.uptime, windowNumber: anchor.windowNumber, context: nil,
@@ -1156,7 +1193,7 @@ func runStatusHoverContracts(assets: URL) throws {
                     "each newly shown panel must refresh trust once")
     }
 
-    func click(_ link: NSButton, sends intent: NativeIntent?) throws {
+    func click(_ link: NSButton, sends intent: NativeIntent?, beforeRelease: () -> Void = {}) throws {
         let point = link.convert(NSPoint(x: link.bounds.midX, y: link.bounds.midY), to: nil)
         let released = intent != nil ? point : NSPoint(x: 2, y: point.y)
         pointer.location = panel.convertPoint(toScreen: point)
@@ -1179,6 +1216,7 @@ func runStatusHoverContracts(assets: URL) throws {
         try sample()
         try require(!waits.unexpectedWait && panel.isVisible && link.isHighlighted && inputs.count == before,
                     "the inactive panel must accept Down and stay visible without dispatching before Up")
+        beforeRelease()
         pointer.buttons = 0
         pointer.location = panel.convertPoint(toScreen: released)
         panel.sendEvent(up)
@@ -1219,11 +1257,12 @@ func runStatusHoverContracts(assets: URL) throws {
     updated["hover_corner_value"] = "Installed, On"
     updated.removeValue(forKey: "hover_log_value")
     updated.removeValue(forKey: "hover_log_path")
-    view.render(text: updated, flags: installed)
-    let beforeStale = inputs.count
-    _ = install.accessibilityPerformPress()
-    try require(inputs.count == beforeStale, "a stale Install link must not change the newly installed preference")
-    try sample()
+    try click(install, sends: .openSetup) {
+        view.render(text: updated, flags: installed)
+    }
+    try require(view.setupWindow == nil && openedURLs.map(\.absoluteString) == [website],
+                "a queued Install click asks Rust rather than opening Settings or toggling locally")
+    try reopen()
     try require(visibleLinks().map { $0.attributedTitle.string } == ["Show Log...", website],
                 "installed corners must not link to setup and an unavailable path must leave Show Log reachable")
     let showLogLink = try link(named: "Show Log...")

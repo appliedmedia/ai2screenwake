@@ -27,7 +27,7 @@
 * [x] U19: [PR #17](<https://github.com/appliedmedia/ai2screenwake/pull/17>) merged at `86764f8`. Escape closes Show Log and setup through their existing Close actions. The dropdown keeps its existing Escape behavior.
 * [ ] U20: Bring the Stop sleep corners drag window forward once at the normal window level, without activating ScreenWake over System Settings. See [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>) and TRD 2.8.
 * [x] U21: PR #19 merged at `ede0280`. AndrewC confirmed on 2026-12-14 that the popup appeared on m5. See [INT-0028](<#2026-12-14-int-0028-show-the-menu-bar-hover-popup>).
-* [ ] U22: Keep the hover popup open across the gap and add links for install, the owner-run log, and the website. Refresh corner trust once on show. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>) and TRD 2.9 and 2.10.
+* [ ] U22: Keep the hover popup open across the gap and add links for install, the owner-run log, and the website. Refresh corner trust once on show. The [U22 triad and sole correction](<#u22-triad-and-sole-correction>) record source checks and findings. Merge readback and the installed m5 witness are separate. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>) and TRD 2.9 and 2.10.
 
 ### U16 delivery
 
@@ -177,7 +177,8 @@ The installed app is ad-hoc signed with its cdhash as the designated requirement
 * Mistake: The dropdown requested fresh Accessibility trust but the hover popup could still say `Not installed` after the operator added the app to System Settings.
 * Correction: Refresh trust once for each newly shown popup. Do not retry the guard for unchanged trust or open setup without a click.
 * Corrective actions:
-  * `[_]` Land U22 with native link routing and an unchanged-trust regression. Verify the installed popup on m5 separately from the invisible AppKit fixture.
+  * `[_]` Deliver and verify the source merge with the initial and unchanged trust regressions and explicit Install admission. See the [sole correction](<#u22-triad-and-sole-correction>).
+  * `[_]` Verify physical hover, link clicks, and log-name truncation on the installed m5 build. The invisible fixture does not prove this.
 
 ### 2026-12-14 INT-0028: Show the menu-bar hover popup
 
@@ -817,7 +818,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 2.7. Escape closes the dropdown, Show Log, and setup. Show Log and setup use the same delegate path as their Close buttons. Keep the existing typed close intents and let the Rust render hide the windows.
   * 2.8. An explicit, admitted setup open orders the drag window to the front once at the normal window level. Keep the System Settings request and panel alignment. System Settings can come to the front if the windows overlap. Do not activate ScreenWake. Check for cancellation after the request and layout, before ordering. Updates can re-anchor the open window but cannot raise or reopen it. Cancelled or retired sessions cannot raise or reopen it.
   * 2.9. After the same hover dwell, show the popup below the TV and inside its display. Do not take focus or activate the app. Keep the popup open over the TV, across the gap, and inside the panel, including during link presses. Dismiss it outside those areas, on TV press, before dispatching a link action, when the dropdown opens, or on Quit. Keep the existing Accessibility help and dropdown and setup tooltips.
-  * 2.10. U22 uses Rust-projected labels and values. Refresh available corner trust once per showing, without a prompt or an unchanged guard retry. Only the uninstalled corner row offers explicit setup. The log link shows the tail of the upcoming owner-run destination before Website and exposes the full path in help. If the destination is unavailable, the link says `Show Log...`. Following it uses the existing read-only viewer and snapshot request. Do not journal or forward the upcoming path.
+  * 2.10. U22 uses Rust-projected labels and values. Refresh available corner trust once per showing, without a prompt. Passive hover does not retry the guard on a first denial or unchanged trust. Only the uninstalled corner row offers explicit setup. The owner refuses a queued Install after an observed grant without changing the preference. The log link shows the tail of the upcoming owner-run destination before Website and exposes the full path in help. If the destination is unavailable, the link says `Show Log...`. Following it uses the existing read-only viewer and snapshot request. Do not journal or forward the upcoming path.
 * 3. Environment
   * 3.1. Existing integration source: root Cargo workspace, exactly three runtime crates at `code/crates/ai2screenwake_{backend,client,native}/`, tooling-only `code/xtask/`, and generated-host/AppKit sources under `code/macos/ScreenWake/`. Intended first target is macOS 13+ arm64; actual tested host is macOS 27.0.1 arm64, not a backward-runtime witness. Optional MCP requires Rust >=1.88; recorded validation used 1.97.1, without changing the default workspace baseline. Historical source `5067dd1` produced signed eleven-artifact `target/screenwake/ScreenWake.app` in the bundle root and passed the nineteen safe actual-app stages recorded below. This does not prove physical menu/log/full G1/G2 acceptance, macOS 13 runtime, installation or release; older source-5cc/227 receipts remain historical.
   * 3.2. Documentation/license PR #1 merged at `c6581b4`, supplying the README explainer and exact pinned root `LICENSE.txt`. Code Transparency v1 is source-available, not open source or a permissive grant; viewing, study, audit, contributions, reuse, derivatives, redistribution, and commercial use remain governed by that license and any separately required permission. Do not borrow unverified zero-network/zero-telemetry claims.
@@ -978,6 +979,17 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U22 triad and sole correction
+
+The same triad reviewed `status-hover-links` at `700fd03379a09688d164c31bc9d8252638110f4c` against `ede02802b4eb9db039e9ec5af8922bdd320c1461`. Sole correction: Task `task_d529ebb85080`, Dispatch `ctx_d785d90cae61`. Baseline `mod:c65+s85='copilot:gpt-5.6-terra:1M:xhigh'`. The active session used `gpt-6.2-sol`, `long_context`, and `max`.
+
+* Source receipt `msg_19a83f362b21` covers that exact clean input with Rust 1.98.0. Baseline AppKit and Rust regressions failed as expected before the source fix. Twenty-four affected Gherkin scenarios and 104 steps passed in 2.95 external seconds. Foundation prepare and sanity took 6.26 external seconds together for 25 scenarios and 83 steps. The focused AppKit hover check took 8.55 external seconds with preparation.
+* The one `cargo xtask check` on that input was `1797282782472-93511`. It exited 0 with 421 Cucumber scenarios and 36 separate AppKit groups. Reported wall time was 172.15 seconds and the runner reported 171.89 seconds.
+* ARCH-001 (P2), `msg_922f005a8cdd` / `ctx_479a839c91e4`, and QUALITY (P2), `msg_0f5d3b5ccd92` / `ctx_0e087ce4e74b`: A queued Install still dispatches its typed input. The owner rejects it after an observed grant without opening setup or changing the preference. The Rust regression also admits a new Install after revocation, and the AppKit fixture sends the original Install intent on a queued release.
+* ARCH-002 (P3), `msg_922f005a8cdd`: A first denied hover updates the label but does not configure a guard that basic On already found denied. The regression checks that the ordinary menu still configures and the existing grant case still applies changed trust.
+* ARCH-003 (P3), `msg_922f005a8cdd`: Middle and other presses on the TV dismiss the popup and keep the original event. The AppKit fixture checks forwarded Down, polled dismissal, and unchanged link and ordinary button routes.
+* PROCESS-001 (P3), `msg_f6635863205e` / `ctx_f4cceb6a3ec1`: The source and full-check receipts above identify the triad input. INT-0029 tracks source delivery and the physical witness separately. The final clean-head release build, prepare, sanity, affected Gherkin and AppKit hover and installer checks accompany the `validated_final_sha` handoff. Do not repeat the full check or triad.
 
 ### U21 triad and sole correction
 
@@ -1533,7 +1545,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
-* U22 source checks and physical acceptance are separate. The coordinator owns integration and the installed m5 witness.
+* U22 source checks and physical acceptance are separate. See the [sole correction and input receipts](<#u22-triad-and-sole-correction>). The coordinator owns the PR, merge readback, and installed m5 witness for physical hover, links, and truncation.
 * [U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) completed the full check and [triad](<#u20-triad-and-sole-correction>). The sole correction runs the final build and affected checks. The coordinator owns the PR, optional CodeRabbit review and merge readback. Keep U20 and INT-0027 open until that readback.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 

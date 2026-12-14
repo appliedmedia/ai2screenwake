@@ -154,8 +154,9 @@ impl Owner {
         else {
             return;
         };
-        let configure =
-            query.reconfigure_unchanged || self.corner_control.trusted != Some(result.trusted);
+        // A first denial updates the label but does not justify a passive guard retry.
+        let configure = query.reconfigure_unchanged
+            || self.corner_control.trusted.unwrap_or(false) != result.trusted;
         self.corner_query = None;
         if self.observe_corner_trust(result.trusted, events) && configure {
             self.configure_corner_preference(events);
@@ -1549,6 +1550,12 @@ pub(crate) fn build_owner(
             events.error::<Error::Native::Corners::Occurred>(Fault::new(
                 "accessibility_setup_closing",
                 "Setup is unavailable during shutdown.",
+                true,
+            ));
+        } else if owner.corner_control.trusted == Some(true) {
+            events.error::<Error::Native::Corners::Occurred>(Fault::new(
+                "accessibility_setup_already_trusted",
+                "Accessibility access is already enabled.",
                 true,
             ));
         } else {
