@@ -25,7 +25,7 @@
 * [x] U17: [PR #17](<https://github.com/appliedmedia/ai2screenwake/pull/17>) merged at `86764f8`. AppKit handles keys during a status-item press without key preservation or app-specific press cancellation.
 * [x] U18: [Deploy the new build to m3, m4, and m5](<#u18-fleet-deployment>). The coordinator restarted each app and restored No Sleep with AndrewC's approval.
 * [x] U19: [PR #17](<https://github.com/appliedmedia/ai2screenwake/pull/17>) merged at `86764f8`. Escape closes Show Log and setup through their existing Close actions. The dropdown keeps its existing Escape behavior.
-* [ ] U20: Raise the Stop sleep corners drag window above ordinary windows without activating ScreenWake over System Settings. See [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>) and TRD 2.8.
+* [ ] U20: Bring the Stop sleep corners drag window forward once at the normal window level, without activating ScreenWake over System Settings. See [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>) and TRD 2.8.
 
 ### U16 delivery
 
@@ -59,6 +59,10 @@ The first m4 attempt stopped before any change. zsh read `$sha:release` as a `:r
 
 AndrewC answered `true` to "Turn No Sleep back on for m3, m4 and m5". The coordinator's MCP `turn_on` results gave `is_on=true` and `state=on` on each Mac. All three held both idle assertions.
 
+On 2026-12-14, the coordinator found m4 clean at `86764f8`, with no separate refs, stashes or workspaces. Both prior installations were PR #16 at `8b4061d`.
+
+On m5, the coordinator installed `v2026.12.14 (1)` from `86764f8`, build attempt `1797268084760-77334`. Old PID `2142` quit. PID `83419` was On with both idle assertions.
+
 ### Tooltip observation
 
 At about 15:35 PST on 2026-12-13, AndrewC asked "And I'm hovering over the icon in the menubar and seeing absolutely nothing pop up at all. What happened?" On m4 (macOS 27.0.1), accessibility help held the exact four tooltip lines.
@@ -66,6 +70,8 @@ At about 15:35 PST on 2026-12-13, AndrewC asked "And I'm hovering over the icon 
 The coordinator added a plain status item and moved the pointer over both items. On m3 (macOS 27.2.1), both items showed tooltip windows. The AI2ScreenWake window measured 202 x 63 at layer 103. On m5 (macOS 27.0.1), neither item showed a tooltip window.
 
 In this test, status-item tooltips appeared on 27.2.1 but not on 27.0.1. This records the observation only. No tooltip code change is part of U17.
+
+The m5 readback on `v2026.12.14 (1)` showed all four lines in live Accessibility help. The coordinator did not verify physical tooltip display or dragging.
 
 ### U19 Escape on app windows
 
@@ -166,13 +172,13 @@ The installed app is ad-hoc signed with its cdhash as the designated requirement
 
 ### 2026-12-14 INT-0027: Bring the drag window forward
 
-* Mistake: The Stop sleep corners drag window stayed behind another window after System Settings opened. AppKit ordered the inactive app's window at the normal level.
+* Mistake: The Stop sleep corners drag window stayed behind another window after System Settings opened. It relied on `makeKeyAndOrderFront` while ScreenWake was inactive.
 * Correction: AndrewC: "when we install the stop sleep corners function you need to not only bring the settings forward you have to bring our drag window forward, it got caught behind another window."
 * Corrective actions:
-  * `[_]` Land the native window ordering in `Ui:Menu:Presentation:Render`. Keep the existing call to open System Settings and the current placement. Raise the drag window only on admitted setup, without activating ScreenWake.
-  * `[_]` Land `InstallerOrdersAboveNormalWindows` in the installer harness. Check that later renders do not raise or reopen setup and that Escape still sends `CloseSetup`.
-* Regression evidence on `86764f8`: The Swift contract harness compiled in 5.39 seconds and exited 1 in 0.61 seconds. Only the ordering check failed: the inactive app's drag window was ordered at the normal level.
-* Focused validation: All three installer groups passed in 0.57 seconds after 5.51 seconds of compilation. The optimized production Swift compile passed in 2.27 seconds. The tests did not launch ScreenWake or open System Settings.
+  * `[_]` Land the one-time normal-level order in `Ui:Menu:Presentation:Render`. Keep the Settings request, placement and Escape behavior. Do not bring the window forward if setup was cancelled during the request.
+  * `[_]` Land `InstallerOrdersFrontOnce` and `InstallerCancelsWhileOpeningSettings`. Check that another window can come in front and that later renders do not raise or reopen setup.
+* Initial regression on `86764f8`: The Swift contract harness compiled in 5.39 seconds and exited 1 in 0.61 seconds. That first check expected a higher window level.
+* Source validation on `e7008ea`: Three installer groups passed in 0.57 seconds after 5.51 seconds of compilation. Optimized production Swift compiled in 2.27 seconds. The [triad correction](<#u20-triad-and-sole-correction>) replaces the floating-level expectation.
 
 ### 2026-12-13 INT-0026: Separate Escape from mouse presses
 
@@ -788,7 +794,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 2.5. AndrewC's 2026-12-12 decision replaces the hover capability paragraph. Rust supplies exactly four bullets, joined by newlines: No Sleep, Prevent corner sleep, Version, and Website. No Sleep shows the observed protection and its safe error when present, or notes the intentional Error preview without implying a fault. The corner bullet reports installation and preference, not filter readiness. Version is the compiled version. Website is `https://ai2sw.info`. The separate accessibility label and mode text are unchanged.
   * 2.6. Use standard AppKit key handling during a status-item press per [AndrewC's 2026-12-13 decisions](<#autodecisions>). Do not preserve queued keys or use a key to cancel the press. Keep keyboard and Accessibility activation.
   * 2.7. Escape closes the dropdown, Show Log, and setup. Show Log and setup use the same delegate path as their Close buttons. Keep the existing typed close intents and let the Rust render hide the windows.
-  * 2.8. An explicit, admitted setup open raises the drag window above ordinary windows without activating ScreenWake. Continue opening System Settings and aligning the drag window to its panel. Updates can re-anchor the open window but cannot raise or reopen it. Cancelled or retired sessions cannot raise or reopen it.
+  * 2.8. An explicit, admitted setup open orders the drag window to the front once at the normal window level. Keep the System Settings request and panel alignment. System Settings can come to the front if the windows overlap. Do not activate ScreenWake. Check for cancellation after the request and layout, before ordering. Updates can re-anchor the open window but cannot raise or reopen it. Cancelled or retired sessions cannot raise or reopen it.
 * 3. Environment
   * 3.1. Existing integration source: root Cargo workspace, exactly three runtime crates at `code/crates/ai2screenwake_{backend,client,native}/`, tooling-only `code/xtask/`, and generated-host/AppKit sources under `code/macos/ScreenWake/`. Intended first target is macOS 13+ arm64; actual tested host is macOS 27.0.1 arm64, not a backward-runtime witness. Optional MCP requires Rust >=1.88; recorded validation used 1.97.1, without changing the default workspace baseline. Historical source `5067dd1` produced signed eleven-artifact `target/screenwake/ScreenWake.app` in the bundle root and passed the nineteen safe actual-app stages recorded below. This does not prove physical menu/log/full G1/G2 acceptance, macOS 13 runtime, installation or release; older source-5cc/227 receipts remain historical.
   * 3.2. Documentation/license PR #1 merged at `c6581b4`, supplying the README explainer and exact pinned root `LICENSE.txt`. Code Transparency v1 is source-available, not open source or a permissive grant; viewing, study, audit, contributions, reuse, derivatives, redistribution, and commercial use remain governed by that license and any separately required permission. Do not borrow unverified zero-network/zero-telemetry claims.
@@ -852,7 +858,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
 
 [U17](<#u17-standard-appkit-key-handling>) and [U19](<#u19-escape-on-app-windows>) merged together in PR #17 at `86764f8`. Their source check and triad are complete. [U16 delivery](<#u16-delivery>) and [U18 fleet deployment](<#u18-fleet-deployment>) are also complete.
 
-[U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) adds native installer ordering and a focused regression. The coordinator owns the full check and PR delivery with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`).
+[U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) completed its full check and [one triad](<#u20-triad-and-sole-correction>) on `e7008ea`. The sole correction runs final-head checks only. The coordinator owns PR delivery with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`).
 
 The `installer-section-layout` batch merged as PR #14 at `87ac5e0`. Its separate normal receipt is `target/installer-integration/result.json`, and sole handling `task_9759c6771bba`/`ctx_f868c36adf03` has its historical check in `target/polish-fix/result.json`. Its consumed triad findings follow.
 
@@ -949,6 +955,24 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U20 triad and sole correction
+
+The `installer-front` triad reviewed `e7008ea42a084f1a91bc95a9e3b408e3382dffdf` against `86764f83ea8e8fec47952c55f51b4423a0dc5a76`. Source receipt: `msg_33bfb71fd2b2`. Sole correction: Task `task_b64e2f27d2fc` and Dispatch `ctx_78e53231606d`.
+
+Correction baseline: `mod:c65+s85='copilot:gpt-5.6-terra:1M:xhigh'`. The active session used `gpt-6.2-sol`, `long_context` and `max`.
+
+* `cargo xtask sanity`, `1797268818814-89034`: 25 scenarios and 83 steps. It exited 0 in 1.17 runner seconds and 1.45 external seconds.
+* `cargo xtask check`, `1797268881819-89896`: `CHECK_OK`, 416 scenarios and 30 AppKit groups in 180.42 runner seconds. This is the one full check on the triad input.
+* ARCH review `msg_b64f203578d9`, Task `task_eb9ff2a4568b`, Dispatch `ctx_3ff36c4d30bf`:
+  * ARCH-001 (P2): The clamped floating window can cover the Settings drop area. The drag window now orders to the front once at the normal level. Settings can come in front, and ticks do not reorder the installer.
+  * ARCH-002 (P3): A logged Off can cancel setup during the Settings call after admission. The controller checks the same delivery again after layout and before ordering. It retires the cancelled window and preserves the actual Settings result.
+* QUALITY review `msg_cc234479a719`, Task `task_54d4ece2808a`, Dispatch `ctx_41f66e5cdb1b`: No actionable findings.
+* PROCESS-001 (P3), review `msg_a09680b70b32`, Task `task_832da068d269`, Dispatch `ctx_d7927d7cc7c7`: The Orch recorded the full check as pending and lacked the exact-head receipts. The receipts above and the updated delivery steps resolve the finding. U17 and U19 remain closed at PR #17 (`86764f8`). Neither the merge base nor the triad input has `code/README.md`.
+
+Compiled regressions on `e7008ea` took 5.78 seconds to build and exited 1 in 0.74 seconds. `InstallerOrdersFrontOnce` found the floating window above its peer after a request to bring the peer forward. `InstallerCancelsWhileOpeningSettings` found the cancelled window ordered before any hide render and one stale frame read.
+
+Final validation is the release build, prepare, sanity and the focused installer check on clean committed HEAD. Do not repeat the full check or the triad. Keep U20 and INT-0027 open until the coordinator verifies merge.
 
 ### U17 triad and sole correction
 
@@ -1464,7 +1488,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
-* [U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) is the active change. After the focused installer and Swift checks, the coordinator runs the full check and triad. Keep U20 open until merge readback.
+* [U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) completed the full check and [triad](<#u20-triad-and-sole-correction>). The sole correction runs the final build and affected checks. The coordinator owns the PR, optional CodeRabbit review and merge readback. Keep U20 and INT-0027 open until that readback.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused/unimplemented/unverified. U6 and U7 source merged in PR #14; live panel/drag/grant/filter efficacy and physical acceptance remain separate. Basic assertions/veto remain independent of optional corners, with no ordinary notice. No worker live app, Settings/TCC/input/saver operation occurs, and a local candidate is neither release nor user confirmation.
