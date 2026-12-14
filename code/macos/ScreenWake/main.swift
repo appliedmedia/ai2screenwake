@@ -126,12 +126,14 @@ final class ScreenWakeApplication: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationApproved { return .terminateNow }
+        controller?.stopStatusHover()
         terminationPending = true
         host?.emit(intent: .quit)
         return .terminateLater
     }
 
     func finishTermination() {
+        controller?.stopStatusHover()
         terminationApproved = true
         if terminationPending {
             reply(true)
@@ -145,13 +147,17 @@ MainActor.assumeIsolated {
 #if SCREENWAKE_CONTRACT_TESTS
 do {
     guard CommandLine.arguments.count == 2 ||
-          (CommandLine.arguments.count == 3 && CommandLine.arguments[2] == "--installer-only") else {
+          (CommandLine.arguments.count == 3 &&
+           ["--installer-only", "--status-hover-only"].contains(CommandLine.arguments[2])) else {
         throw MenuContractFailure.failed("contract harness requires the canonical asset directory")
     }
     let assets = URL(fileURLWithPath: CommandLine.arguments[1])
-    if CommandLine.arguments.count == 3 {
+    switch CommandLine.arguments.dropFirst(2).first {
+    case "--installer-only":
         try runInstallerWindowContracts(assets: assets)
-    } else {
+    case "--status-hover-only":
+        try runStatusHoverContracts(assets: assets)
+    default:
         try runMenuBarContracts(assets: assets)
     }
 } catch {
