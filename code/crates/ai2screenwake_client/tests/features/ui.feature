@@ -35,6 +35,18 @@ Feature: Generated native menu follows observed owner state
     When the hover panel refreshes a new grant and then reads the same trust again
     Then both hover refreshes read trust without opening setup and only the grant configures the guard
 
+  @hover_links @corner_query_priority
+  Scenario Outline: An overlapping corner query keeps the explicit menu refresh
+    Given a controlled Accessibility setup owner that is Off
+    And controlled corner trust is granted
+    When a <first> refresh queues a <second> refresh before its corner trust result
+    Then only the menu refresh configures unchanged trust and the native read count is <reads>
+
+    Examples:
+      | first | second | reads |
+      | menu  | hover  | 1     |
+      | hover | menu   | 2     |
+
   @hover_links @hover_triad
   Scenario: A queued hover Install cannot open setup after an observed grant
     Given a controlled Accessibility setup owner that is Off

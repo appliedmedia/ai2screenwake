@@ -1038,6 +1038,122 @@ fn hover_trust_without_reconfiguration(world: &mut Menu) {
     );
 }
 
+struct OverlappingCornerRefresh {
+    bus: Registry,
+    queue_menu: bool,
+    queued: AtomicBool,
+}
+
+impl ObservationSink for OverlappingCornerRefresh {
+    fn observed(&self, envelope: KvEnvelope) {
+        if envelope
+            .payload::<Power::Corners::Access::Query>()
+            .unwrap()
+            .is_some()
+            && !self.queued.swap(true, Ordering::SeqCst)
+        {
+            if self.queue_menu {
+                self.bus.emit::<Ui::Accessibility::Control::Query>(Empty {});
+            } else {
+                self.bus
+                    .emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+            }
+        }
+    }
+}
+
+#[when(
+    regex = r"^a (menu|hover) refresh queues a (menu|hover) refresh before its corner trust result$"
+)]
+fn overlap_corner_queries(world: &mut Menu, first: String, second: String) {
+    query_corner_control(world);
+    assert!(last(world).flags["corner_installed"]);
+    world.queue_trace.0.lock().unwrap().clear();
+    let bus = world.bus.as_ref().unwrap();
+    let subscription = bus.subscribe(Arc::new(OverlappingCornerRefresh {
+        bus: bus.clone(),
+        queue_menu: second == "menu",
+        queued: AtomicBool::new(false),
+    }));
+    if first == "menu" {
+        bus.emit::<Ui::Accessibility::Control::Query>(Empty {});
+    } else {
+        bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    }
+    drop(subscription);
+}
+
+#[then(
+    expr = "only the menu refresh configures unchanged trust and the native read count is {int}"
+)]
+fn menu_corner_query_wins(world: &mut Menu, reads: usize) {
+    let entries = world.queue_trace.0.lock().unwrap();
+    let menu = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Query>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    let hover = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Inspect>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    let results: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry
+                .payload::<Power::Corners::Access::Queried>()
+                .unwrap()
+                .is_some()
+        })
+        .collect();
+    let first_result = results
+        .first()
+        .expect("a native corner result must arrive")
+        .0;
+    assert!(
+        menu.max(hover) < first_result,
+        "both intents must precede the first native result"
+    );
+    let menu = entries[menu].correlation().unwrap();
+    assert_ne!(menu, entries[hover].correlation().unwrap());
+    let configurations: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some()
+        })
+        .map(|entry| entry.correlation().unwrap())
+        .collect();
+    assert_eq!(
+        configurations.as_slice(),
+        std::slice::from_ref(&menu),
+        "only the explicit menu query should configure"
+    );
+    assert_eq!(results.len(), reads);
+    assert!(
+        entries.iter().any(|entry| {
+            entry.correlation().unwrap() == menu
+                && entry
+                    .payload::<Ui::Menu::Presentation::Render>()
+                    .unwrap()
+                    .is_some_and(|view| view.text["hover_corner_value"] == "Installed, On")
+        }),
+        "the menu result must still update the hover projection"
+    );
+}
+
 #[when("the queued hover Install arrives after a fresh grant")]
 fn queued_hover_install_after_grant(world: &mut Menu) {
     let queued = world

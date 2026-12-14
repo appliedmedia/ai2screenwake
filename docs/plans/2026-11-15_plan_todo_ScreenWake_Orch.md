@@ -27,7 +27,7 @@
 * [x] U19: [PR #17](<https://github.com/appliedmedia/ai2screenwake/pull/17>) merged at `86764f8`. Escape closes Show Log and setup through their existing Close actions. The dropdown keeps its existing Escape behavior.
 * [ ] U20: Bring the Stop sleep corners drag window forward once at the normal window level, without activating ScreenWake over System Settings. See [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>) and TRD 2.8.
 * [x] U21: PR #19 merged at `ede0280`. AndrewC confirmed on 2026-12-14 that the popup appeared on m5. See [INT-0028](<#2026-12-14-int-0028-show-the-menu-bar-hover-popup>).
-* [ ] U22: Keep the hover popup open across the gap and add links for install, the owner-run log, and the website. Refresh corner trust once on show. The [U22 triad and sole correction](<#u22-triad-and-sole-correction>) record source checks and findings. Merge readback and the installed m5 witness are separate. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>) and TRD 2.9 and 2.10.
+* [ ] U22: Keep the hover popup open across the gap and add links for install, the owner-run log, and the website. Refresh corner trust once on show. See the [U22 triad and sole correction](<#u22-triad-and-sole-correction>) and [PR #20 review correction](<#u22-pr-20-review-correction>). Merge readback and the installed m5 witness are separate. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>) and TRD 2.9 and 2.10.
 
 ### U16 delivery
 
@@ -990,6 +990,13 @@ The same triad reviewed `status-hover-links` at `700fd03379a09688d164c31bc9d8252
 * ARCH-002 (P3), `msg_922f005a8cdd`: A first denied hover updates the label but does not configure a guard that basic On already found denied. The regression checks that the ordinary menu still configures and the existing grant case still applies changed trust.
 * ARCH-003 (P3), `msg_922f005a8cdd`: Middle and other presses on the TV dismiss the popup and keep the original event. The AppKit fixture checks forwarded Down, polled dismissal, and unchanged link and ordinary button routes.
 * PROCESS-001 (P3), `msg_f6635863205e` / `ctx_f4cceb6a3ec1`: The source and full-check receipts above identify the triad input. INT-0029 tracks source delivery and the physical witness separately. The final clean-head release build, prepare, sanity, affected Gherkin and AppKit hover and installer checks accompany the `validated_final_sha` handoff. Do not repeat the full check or triad.
+
+### U22 PR #20 review correction
+
+The coordinator verified the complete comment corpus for review `6340119621` on `37b8c9d46fb8cad1833e78a153dd55e95c3bd02c`. Finding `457d4b1a6fcbcece7500bc30` belongs to the one substantive review. Correction: Task `task_305814a80f4e`, Dispatch `ctx_6b830d9a67f1`.
+
+* Disposition: A passive `Inspect` uses the result of a pending menu `Query`. The menu still configures unchanged trust, and its result updates the popup. A menu `Query` still supersedes a pending `Inspect`. No new queue or setup admission change was added.
+* The isolated `@corner_query_priority` regression queues each second intent ahead of the first native result. On the review input, menu then hover lost `Configure` and failed. Hover then menu passed. Both orders passed after the correction. Final clean-head validation belongs to the correction handoff. The coordinator owns the review reply and merge readback.
 
 ### U21 triad and sole correction
 

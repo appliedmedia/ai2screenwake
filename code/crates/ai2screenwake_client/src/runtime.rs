@@ -123,6 +123,15 @@ impl Owner {
             ));
             return;
         }
+        // The pending menu result also updates hover without losing the explicit retry.
+        if !reconfigure_unchanged
+            && self
+                .corner_query
+                .as_ref()
+                .is_some_and(|query| query.reconfigure_unchanged)
+        {
+            return;
+        }
         self.corner_query = Some(CornerQuery {
             correlation: events.correlation(),
             reconfigure_unchanged,
