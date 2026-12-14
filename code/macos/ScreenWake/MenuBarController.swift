@@ -8,6 +8,17 @@ enum MenuViewFailure: Error {
 }
 
 @MainActor
+private final class EscapeCloseWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown && event.keyCode == 53 {
+            performClose(nil)
+        } else {
+            super.sendEvent(event)
+        }
+    }
+}
+
+@MainActor
 final class MenuContentView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
@@ -122,7 +133,6 @@ private struct StatusPress {
     let window: Int
     let origin: NSPoint
     let timestamp: TimeInterval
-    var held = false
 }
 
 @MainActor
@@ -181,6 +191,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let currentApplication: () -> URL
     private let pressedMouseButtons: () -> Int
     private let mouseLocation: () -> NSPoint
+    private let uptime: () -> TimeInterval
     private let settingsWindow: @MainActor () -> SettingsWindowAnchor?
     private let beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)?
     private let images: [String: NSImage]
@@ -208,6 +219,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         currentApplication: @escaping () -> URL = { Bundle.main.bundleURL },
         pressedMouseButtons: @escaping () -> Int = { NSEvent.pressedMouseButtons },
         mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         settingsWindow: @escaping @MainActor () -> SettingsWindowAnchor? = { SettingsWindowAnchor.current() },
         beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil,
         emit: @escaping (NativeIntent) -> Void, terminate: @escaping () -> Void
@@ -219,6 +231,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         self.currentApplication = currentApplication
         self.pressedMouseButtons = pressedMouseButtons
         self.mouseLocation = mouseLocation
+        self.uptime = uptime
         self.settingsWindow = settingsWindow
         self.beginSetupDrag = beginSetupDrag
         self.popover = suppliedPopover ?? NSPopover()
@@ -352,7 +365,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         button.isEnabled = false
         // Forwarded status-window events need not be NSApplication.currentEvent.
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .keyDown]
+            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp]
         ) { [weak self] event in
             let forward = MainActor.assumeIsolated {
                 guard let self else { return true }
@@ -414,8 +427,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             cancelPress()
             return
         }
-        if ProcessInfo.processInfo.systemUptime - press.timestamp >= Self.holdDelay {
-            activePress?.held = true
+        if uptime() - press.timestamp >= Self.holdDelay {
             cancelPress()
             openMenu()
         }
@@ -424,7 +436,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private func finishPress() {
         guard let press = activePress else { return }
         cancelPress()
-        if button.window?.windowNumber == press.window, !press.held, toggleEnabled {
+        if button.window?.windowNumber == press.window, toggleEnabled {
             emit(.toggle)
         }
     }
@@ -444,16 +456,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
            event.timestamp >= timestamp, event.windowNumber == lastPressWindow {
             return nil
         }
-        if event.type == .keyDown {
-            if let press = activePress, event.timestamp >= press.timestamp,
-               event.windowNumber == press.window || event.windowNumber == 0 {
-                cancelPress()
-                if event.keyCode == 53 {
-                    popover.performClose(nil)
-                }
-            }
-            return event
-        }
         guard activePress != nil || inside else { return event }
         switch event.type {
         case .leftMouseDown:
@@ -465,9 +467,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 transientCloseDown?.windowNumber == event.windowNumber
             transientCloseDown = nil
             let dismissOnly = !controlClick && (popover.isShown || closedForDown)
-            if !dismissOnly, let press = activePress, !press.held, event.timestamp > press.timestamp {
+            if !dismissOnly, let press = activePress, event.timestamp > press.timestamp {
                 finishPress()
-                guard activePress == nil, hasProjection else { return nil }
             }
             cancelPress()
             lastPressTimestamp = event.timestamp
@@ -481,7 +482,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             )
             button.highlight(true)
             if controlClick {
-                activePress?.held = true
                 cancelPress()
                 openMenu()
             } else {
@@ -526,11 +526,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         emit(.quit)
     }
     @objc private func statusPressed() {
-        if let event = NSApplication.shared.currentEvent, event.type == .keyDown, event.keyCode == 53 {
-            cancelPress()
-            popover.performClose(nil)
-            return
-        }
         guard activePress == nil else { return }
         guard (button.cell as? StatusPointerCell)?.performingClick == true else { return }
         if hasProjection && toggleEnabled { emit(.toggle) }
@@ -669,7 +664,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 emit(.setupOpened(session: session, opened: false))
                 return
             }
-            let window = NSWindow(
+            let window = EscapeCloseWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 460, height: 440),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false
             )
@@ -745,7 +740,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func presentLog(title: String, text: String, activate: Bool) {
         if logWindow == nil {
-            let window = NSWindow(
+            let window = EscapeCloseWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
                 styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
             )
@@ -786,7 +781,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === setupWindow {
             if let session = setupSession {
-                stopSetup()
+                // Retire the session now. The Rust render hides the window.
+                setupSession = nil
                 emit(.closeSetup(session: session))
             }
         } else if sender === logWindow {

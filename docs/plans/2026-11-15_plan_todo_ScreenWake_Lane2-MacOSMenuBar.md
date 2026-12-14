@@ -4,7 +4,7 @@
 
 AndrewC's 2026-12-12 decision replaces the earlier hover capability paragraph with the [four-bullet Rust tooltip](<2026-11-15_plan_todo_ScreenWake_Orch.md#trd>). Swift rendering and the separate accessibility label are unchanged.
 
-[AndrewC's 2026-12-13 decision](<2026-11-15_plan_todo_ScreenWake_Orch.md#u17-standard-appkit-key-handling>) leaves queued-key discard to AppKit. The local monitor still cancels a current press for keys it receives, including Escape. Keyboard and Accessibility activation remain available.
+[AndrewC's 2026-12-13 decisions](<2026-11-15_plan_todo_ScreenWake_Orch.md#autodecisions>) leave key handling during a status-item press to AppKit. The app does not use keys to cancel a mouse press. Keyboard and Accessibility activation remain available. Escape closes the dropdown, Show Log, and the setup window. The two windows send their existing close intents and wait for the Rust render.
 
 ## Historical PR #11 source and handling
 

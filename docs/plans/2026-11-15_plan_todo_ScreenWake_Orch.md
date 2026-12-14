@@ -22,26 +22,29 @@
 * [x] U14: AndrewC at `2026-12-05T14:23:35-08:00`: "Can you make a production build and stick it in the Applications folder and add it to the launch at startup?" and "(Sync main first obviously)". At 14:25 PST canonical main was already `4baf2d5` = `origin/main` ("Already up to date"). The coordinator's build `1796509559243-51382` at `4baf2d5` reported `BUILD_OK`, nineteen signed files, 48.34 runner seconds and `v2026.12.05 (1)`. The coordinator copied it with `ditto` to `/Applications/ai2sw.app`, verified strict code signing, `CFBundleIdentifier=com.appliedmedia.ScreenWake`, no quarantine and `diff -rq` equality to the built bundle. System Events read back one `ai2sw` login item pointing to `/Applications/ai2sw.app`. No instance was running, the app was not launched and physical acceptance was not measured.
 * [x] U15: AndrewC at `2026-12-05T15:51:22-08:00`: "I think the .app needs to be called \"AI2ScreenWake.app\" because \"ai2sw.app\" does seem like spamware." The [bundle rename](<#historical-pr-3-naming-and-usability-refinement>) landed at `bbfdc8b`. The coordinator verified main readback and deployed to m3, m4, and m5.
 * [x] U16: [PR #16](<https://github.com/appliedmedia/ai2screenwake/pull/16>) delivered the four-line hover tooltip at `8b4061d`. See [U16 delivery](<#u16-delivery>) and TRD 2.5.
-* [ ] U17: Remove queued-key preservation during a status-item press. Delete the tests for that behavior. Keep standard AppKit discard and cancellation for keys AppKit delivers. Close this item after the coordinator verifies the merge.
+* [ ] U17: Use standard AppKit key handling during a status-item press. Remove key preservation and app-specific press cancellation. Close this item after the coordinator verifies the merge.
 * [x] U18: [Deploy the new build to m3, m4, and m5](<#u18-fleet-deployment>). The coordinator restarted each app and restored No Sleep with AndrewC's approval.
+* [ ] U19: [Close Show Log and setup on Escape](<#u19-escape-on-app-windows>). Keep the dropdown's existing Escape behavior. Include this change in the U17 PR. Close this item after the coordinator verifies the merge.
 
 ### U16 delivery
 
 PR #16 merged at `2026-12-13T01:19:23Z` (`2026-12-12 17:19:23 PST`) as `8b4061d`. Before merge, `47fd3fc` matched `validated_final_sha`. The coordinator fast-forwarded canonical `main`. Orca removed the U16 worktree and branch. GitHub retained only `main`.
 
-The CodeRabbit [trigger](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663370750>) was posted at 17:08:30 PST. The [initial review](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663371704>) reported no actionable comments for `47fd3fc`. The coordinator posted one [attributed reply](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663442859>) with the confirmation request. The [confirmation](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663466367>) said "No unresolved review threads or newly introduced issues found at 47fd3fc". It noted that Linked Issues and Out of Scope Changes were skipped, not passed. This corrected the reply's wording about two of four pre-merge checks. No code change was needed.
+The CodeRabbit [trigger](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663370750>) was posted at 17:08:30 PST. The [initial review](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663371704>) reported no actionable comments for `47fd3fc`. The coordinator posted one [attributed reply](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663442859>) with the confirmation request.
+
+The [confirmation](<https://github.com/appliedmedia/ai2screenwake/pull/16#issuecomment-7663466367>) said "No unresolved review threads or newly introduced issues found at 47fd3fc". It noted that Linked Issues and Out of Scope Changes were skipped, not passed. This corrected the reply's wording about two of four pre-merge checks. No code change was needed.
 
 ### U17 standard AppKit key handling
 
-At about 16:00 PST on 2026-12-13, AndrewC chose "Delete it (recommended): use standard macOS behavior and remove its tests". This replaces the original-key requirement from PR #12's `CR-4638828158` correction. The [historical PR #12 record](<#historical-pr-12-accessibility-setup-and-native-delivery>) remains unchanged.
+At `2026-12-13T15:59:47-08:00`, AndrewC chose standard AppKit key handling. This [decision](<#autodecisions>) replaces the original-key requirement from PR #12's `CR-4638828158` correction. The [historical PR #12 record](<#historical-pr-12-accessibility-setup-and-native-delivery>) remains unchanged.
 
 At about 15:17 PST on 2026-12-13, `cargo xtask build --profile release` run `1797203823931-74399` exited 1 on clean main at `8b4061d`. It took 38.34 runner seconds. Load averages were about 3.6/3.1/3.8 on 16 CPUs. The `swift-contract-test` stage failed in `stale-key-only` after 12.16 seconds. Its last route line shows `inputs=1` and `toggleButtonStates=[0]`, with no original-key delivery record. The test passed on the retry and in earlier checks at `47fd3fc` and `15e2967`.
 
 Without an injected delay, worktree tests delivered one of two keys in `stale-key-current-escape` and one of nine in `early-backlog-current-escape`. An extra half-second and five seconds of event processing, respectively, did not deliver the missing keys. Investigation receipt: `msg_cc0f2f58e292`. This evidence does not show where the keys went or establish a defect in the installed app.
 
-The discard hook prepared queued keys but did not finish the press. The button-state poller and later-Down route still call `finishPress`. AppKit now handles its standard key discard without an extra timer or release-time key drain. The local monitor still cancels an active press when AppKit delivers a key for that press, including Escape. Separate keyboard and Accessibility activation remain.
+The discard hook prepared queued keys but did not finish the press. The button-state poller and later Down still call `finishPress`. AppKit handles key discard without an extra timer or a queue read on release. The app no longer uses key events to cancel a mouse press. Keyboard and Accessibility activation remain available.
 
-Source Task `task_30634d949f4e`, Dispatch `ctx_1bb046ce1bfe`, works on `key-delivery-wait` from `8b4061d`. ModelPicker baseline: `mod:c55+s70='copilot:gpt-5.6-terra:1M:xhigh'`. The stronger profile was accepted because the change affects AppKit press and release order. Copilot PID `83737` arguments and session events show `gpt-6.2-sol`, `long_context`, and `max`. The prompt limit is 922,000 tokens. Total context capacity is unverified.
+The [source and triad receipts](<#u17-triad-and-sole-correction>) show the completed source check, reviewers, and sole fix owner. [INT-0026](<#2026-12-13-int-0026-separate-escape-from-mouse-presses>) records the correction and its tests.
 
 ### U18 fleet deployment
 
@@ -57,7 +60,26 @@ AndrewC answered `true` to "Turn No Sleep back on for m3, m4 and m5". The coordi
 
 ### Tooltip observation
 
-At about 15:35 PST on 2026-12-13, AndrewC asked "And I'm hovering over the icon in the menubar and seeing absolutely nothing pop up at all. What happened?" On m4 (macOS 27.0.1), accessibility help held the exact four tooltip lines. The coordinator added a plain status item and moved the pointer over both items. On m3 (macOS 27.2.1), both items showed tooltip windows. The AI2ScreenWake window measured 202 x 63 at layer 103. On m5 (macOS 27.0.1), neither item showed a tooltip window. In this test, status-item tooltips appeared on 27.2.1 but not on 27.0.1. This records the observation only. No tooltip code change is part of U17.
+At about 15:35 PST on 2026-12-13, AndrewC asked "And I'm hovering over the icon in the menubar and seeing absolutely nothing pop up at all. What happened?" On m4 (macOS 27.0.1), accessibility help held the exact four tooltip lines.
+
+The coordinator added a plain status item and moved the pointer over both items. On m3 (macOS 27.2.1), both items showed tooltip windows. The AI2ScreenWake window measured 202 x 63 at layer 103. On m5 (macOS 27.0.1), neither item showed a tooltip window.
+
+In this test, status-item tooltips appeared on 27.2.1 but not on 27.0.1. This records the observation only. No tooltip code change is part of U17.
+
+### U19 Escape on app windows
+
+At `2026-12-13T22:34:05-08:00`, AndrewC approved Escape for Show Log and setup. Escape uses each window's Close action. The delegate rejects a direct AppKit close and sends the existing typed intent. Both windows wait for the Rust render to hide.
+
+At about 22:20 PST on m3, the coordinator tested `v2026.12.13 (1)` at `8b4061d` on macOS 27.2.1. Finder stayed frontmost. The status item's Accessibility action `Open menu` showed window `6837`, layer 25, size 202 x 194. System Events key code 53 closed that dropdown.
+
+From the open dropdown, `l` opened Show Log window `6842`, size 640 x 452. The coordinator could not make the log frontmost remotely and did not test Escape on it. The coordinator closed it with its Accessibility close button. The m5 run on macOS 27.0.1 found no menu-bar windows and did not establish Escape behavior.
+
+### AUTODECISIONS
+
+* D4 `2026-12-13T22:34:05-08:00`, "Escape on AI2ScreenWake windows" | "Yes, Escape closes Show Log and the setup window too" or "No, only the dropdown" | >>"yes"<< | Show Log and setup need the same Escape gesture as the dropdown.
+* D3 `2026-12-13T22:24:03-08:00`, "Key press while holding the mouse on the icon" | "Delete it (recommended)" or "Keep it and add two tests" | >>"delete"<< | Remove key cancellation before the dropdown opens. Keep Escape on the open dropdown.
+* D2 `2026-12-13T22:11:01-08:00`, clarify Escape | "Delete it too" or "keep it and add the tests" | >>"this is a confusing explanation. when ai2sw is showing its ui, keypresses like escape should make the ui close"<< | A mouse press and visible UI need separate decisions.
+* D1 `2026-12-13T15:59:47-08:00`, "Keystroke handling during an icon click" | "Delete it (recommended): use standard macOS behavior and remove its tests" or "Keep it: find and fix why keys sometimes drop" | >>"delete"<< | The special handling lost keys in the contract. Keep standard macOS behavior rather than add a longer wait.
 
 U15 delivery authority, received from AndrewC between 15:51:22 and 15:55:13 PST on 2026-12-05: "Can you fix that everywhere, do a triad review to make sure you got it everywhere, then merge it into main, then do a build, then copy that build to m3, m4, m5's app folders, then set it as a startup item for all 3? Thanks!" This authorizes direct main delivery of U15 after one triad, its sole fix pass and final validation. The coordinator alone integrates, builds from main, deploys to those three Applications folders and verifies each startup item.
 
@@ -140,6 +162,16 @@ Completed installer source: Task `task_bcbe1d5bfdb8`/Dispatch `ctx_a9b58f728b10`
 The coordinator observed m4 holding both idle assertions continuously for 42:01:53 in the `pmset` log, before release and recreation at 13:04:08 and 13:04:09. Since 2026-12-09 19:00, `loginwindow` logged "PMNoDisplaySleepEnabled so do not launch screen saver" 136 times. The screensaver started at 10:54:53 from the top-right hot corner (`wvous-tr-corner` value 5, Start Screen Saver). The log says "_handleStartNotification | entered (hotcorner)".
 
 The installed app is ad-hoc signed with its cdhash as the designated requirement. Its Accessibility grant does not carry across rebuilds. Corner protection was off on m4 until AndrewC re-added AI2ScreenWake on 2026-12-11. The coordinator then observed the enabled modifying mouse-moved event tap. On the same date, m3 and m5 were both in No Sleep with the same top-right corner and had no AI2ScreenWake event tap. These observations do not change G1 acceptance.
+
+### 2026-12-13 INT-0026: Separate Escape from mouse presses
+
+* Mistake: The app promised original-key delivery during a status-item press. Release build `1797203823931-74399` failed that contract. The investigation `msg_cc0f2f58e292` found missing deliveries even after more time. The review question then confused canceling a press with closing visible UI.
+* Correction: In [AUTODECISIONS](<#autodecisions>), AndrewC answered "delete" for queued-key handling and "delete" for key cancellation of a mouse press. AndrewC also said "this is a confusing explanation. when ai2sw is showing its ui, keypresses like escape should make the ui close". The answer for Show Log and setup was "yes".
+* Corrective actions:
+  * `[_]` Remove the special key handling and its tests. The AppKit contract counts in the [U17 review record](<#u17-triad-and-sole-correction>) identify the retained release and hold routes. INT-0020 still applies. No key cancellation contract remains for a mouse press.
+  * `[_]` Keep Escape dismissal on the transient dropdown. The [m3 observation](<#u19-escape-on-app-windows>) proves this behavior on the installed base.
+  * `[_]` Send `CloseLog` or `CloseSetup` when the window receives Escape. The compiled `LogEscapeRequestsClose` and `SetupEscapeRequestsClose` cases failed before the fix. The final AppKit contract checks both requests and the Rust render that hides each window.
+  * `[_]` Update the root README, native README, Lane 2, and TRD 2.6. Keep the delivery items open until the coordinator verifies merge.
 
 ### 2026-12-12 INT-0025: Keep the hover tooltip short
 
@@ -743,7 +775,8 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 2.3. Manual Lock Screen, lid closure, manual/forced sleep, low-battery/thermal sleep, and managed/security locking remain effective. Never unlock or stop a manually started screensaver.
   * 2.4. SVG is the artwork source, exported to appropriate native macOS assets, not assumed runtime SVG support. Detailed app icon and promotional artwork show a friendly old-school television with antenna, smile, closed eyes, and rising zzZ. Its simplified monochrome menu-bar counterpart keeps the TV/smile: OFF has closed eyes and zzZ; ON has really wide-open eyes and no zzZ. An ordinary short primary press emits typed native Toggle on release through the existing Actions seam only if the dropdown was closed when the press began. Core emits TurnOn/TurnOff from admitted intent, and visible toggle state changes only from confirmed observed protection. Pending/error remain truthful and accessible, with existing menu controls including Quit still reachable; no new primary application window, timer, or security feature. Three SVG masters and the exporter supply the validated source-5067 bundle; actual visible-app acceptance and installation remain unproved.
   * 2.5. AndrewC's 2026-12-12 decision replaces the hover capability paragraph. Rust supplies exactly four bullets, joined by newlines: No Sleep, Prevent corner sleep, Version, and Website. No Sleep shows the observed protection and its safe error when present, or notes the intentional Error preview without implying a fault. The corner bullet reports installation and preference, not filter readiness. Version is the compiled version. Website is `https://ai2sw.info`. The separate accessibility label and mode text are unchanged.
-  * 2.6. Use standard AppKit key discard during status-button tracking per [AndrewC's 2026-12-13 decision](<#u17-standard-appkit-key-handling>). Do not dequeue or resend queued keys to preserve them. A key AppKit delivers for the current press, including Escape, still cancels that press. Keyboard and Accessibility activation remain.
+  * 2.6. Use standard AppKit key handling during a status-item press per [AndrewC's 2026-12-13 decisions](<#autodecisions>). Do not preserve queued keys or use a key to cancel the press. Keep keyboard and Accessibility activation.
+  * 2.7. Escape closes the dropdown, Show Log, and setup. Show Log and setup use the same delegate path as their Close buttons. Keep the existing typed close intents and let the Rust render hide the windows.
 * 3. Environment
   * 3.1. Existing integration source: root Cargo workspace, exactly three runtime crates at `code/crates/ai2screenwake_{backend,client,native}/`, tooling-only `code/xtask/`, and generated-host/AppKit sources under `code/macos/ScreenWake/`. Intended first target is macOS 13+ arm64; actual tested host is macOS 27.0.1 arm64, not a backward-runtime witness. Optional MCP requires Rust >=1.88; recorded validation used 1.97.1, without changing the default workspace baseline. Historical source `5067dd1` produced signed eleven-artifact `target/screenwake/ScreenWake.app` in the bundle root and passed the nineteen safe actual-app stages recorded below. This does not prove physical menu/log/full G1/G2 acceptance, macOS 13 runtime, installation or release; older source-5cc/227 receipts remain historical.
   * 3.2. Documentation/license PR #1 merged at `c6581b4`, supplying the README explainer and exact pinned root `LICENSE.txt`. Code Transparency v1 is source-available, not open source or a permissive grant; viewing, study, audit, contributions, reuse, derivatives, redistribution, and commercial use remain governed by that license and any separately required permission. Do not borrow unverified zero-network/zero-telemetry claims.
@@ -805,7 +838,9 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
 
 ## Task DAG and linked lanes
 
-[U17](<#u17-standard-appkit-key-handling>) is the active change. The source worker removes special key handling and runs one local full check before the triad. Delivery uses one coordinator-owned PR with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`). Keep U17 open until the coordinator verifies the merge. [U16 delivery](<#u16-delivery>) and [U18 fleet deployment](<#u18-fleet-deployment>) are complete. See the [request ledger](<#current-request-ledger>) for the other requests.
+[U17](<#u17-standard-appkit-key-handling>) and [U19](<#u19-escape-on-app-windows>) share one delivery. The source check passed once, and the three [triad roles](<#u17-triad-and-sole-correction>) are complete. The sole fix worker owns the correction and final validation. Do not run the full check or triad again.
+
+The coordinator owns one PR with optional CodeRabbit review (`coderabbit_optional` for `appliedmedia`). Keep U17 and U19 open until merge readback. [U16 delivery](<#u16-delivery>) and [U18 fleet deployment](<#u18-fleet-deployment>) are complete.
 
 The `installer-section-layout` batch merged as PR #14 at `87ac5e0`. Its separate normal receipt is `target/installer-integration/result.json`, and sole handling `task_9759c6771bba`/`ctx_f868c36adf03` has its historical check in `target/polish-fix/result.json`. Its consumed triad findings follow.
 
@@ -902,6 +937,42 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U17 triad and sole correction
+
+Run `run_f37a29dbaaec` uses the `key-delivery-wait` branch in `/Users/acoven/dev/ai2sw/workspaces/main/key-delivery-wait`. Comparison base: `8b4061d7ada2e3423c292325451b3c77869690e2`. Triad input: `9b162133bb72d7571558cd9849f134a0ed5f5fb2`, tree `f7782f30aba86850a2e4a9f828c37b5573064847`.
+
+* Startup: `task_f02423e86af7` / `ctx_c49f8f58dbb8`, receipt `msg_1bc307da663a`.
+* Investigation: `task_4f6d7f4906da` / `ctx_40901bf40ebb`, receipt `msg_cc0f2f58e292`.
+* Source deletion: `task_30634d949f4e` / `ctx_1bb046ce1bfe`, receipt `msg_99ddfe2b2569`. Baseline: `mod:c55+s70='copilot:gpt-5.6-terra:1M:xhigh'`.
+* ARCH startup: `task_4f71627885be` / `ctx_58d8b067cc52`, receipt `msg_f67fcfca8192`. Review: `task_32d11ca01e83` / `ctx_07895ace4c5e`, `msg_4776464b81ae`, two P3 findings.
+* QUALITY startup: `task_247d1b4787ad` / `ctx_4efc37b609be`, receipt `msg_3c0e527bcc81`. Review: `task_ce055c9a4445` / `ctx_ade3971afeb8`, `msg_4dedcdd1bfde`, four findings.
+* PROCESS startup: `task_31801e11be07` / `ctx_34739e93e032`, receipt `msg_5a5bddf8d63a`. Review: `task_a06d7b5f0892` / `ctx_effe5dea71db`, `msg_69e39f83d714`, three P3 findings.
+* Sole fix: `task_3d2a79358e5b` / `ctx_57647780ab99`. Baseline: `mod:c60+s70='copilot:gpt-5.6-terra:1M:xhigh'`.
+
+Copilot PID `83737` arguments and session events show `gpt-6.2-sol`, `long_context`, and `max` for the source and fix. The prompt limit is 922,000 tokens. Total context capacity is unverified. The dispatch accepted the stronger profile for AppKit event ordering.
+
+Source receipt `msg_99ddfe2b2569` records the following checks on the clean triad input. All three commands exited 0.
+
+* `cargo xtask prepare`, `1797206802805-98283`: 6.685065 runner seconds and 7.20 external seconds. It prepared the foundation runner without running tests.
+* `cargo xtask sanity`, `1797206809840-98824`: 25 scenarios and 83 steps in 1.467991916 runner seconds and 1.78 external seconds.
+* `cargo xtask check`, `1797206811648-98850`: `CHECK_OK`, 416 scenarios, and 1,387 steps. It took 194.480322334 runner seconds and 194.79 external seconds. The check ran 28 press routes and 33 AppKit groups.
+
+Bundle receipt `target/ai2sw/build-evidence/1797206959450-11958-bundle.json` records 19 signed files and `v2026.12.13 (1)`. It did not launch the app. These checks do not validate the post-triad commit.
+
+* ARCH-001/P3: Remove the guard after `finishPress`. The press is already clear, and the Rust observation reaches Swift asynchronously.
+* ARCH-002/P3: Remove the `held` field and its checks. Both former assignments cleared the active press immediately.
+* QUALITY-001/P2: Moot. AndrewC removed press cancellation from key handling. The two additional negative key-cancellation tests no longer apply.
+* QUALITY-002/P2: Check the hold before release from a real poll and popover presentation. Remove the fixed inspect and release timers from the tests. A separate timeout stops a hang.
+* QUALITY-003/P2: Count button reads between the release and the next Down. Record blocking event requests directly for the AppKit delivery paths. Keep the own-Up and no-second-wait assertions.
+* QUALITY-004/P3: Split and lint the revised prose in the README, native README, and Orch.
+* PROCESS-001/P3: Record form choices and exact answer times in [AUTODECISIONS](<#autodecisions>). The first answer is at `15:59:47`, not the later `16:00:03` readback.
+* PROCESS-002/P3: Add [INT-0026](<#2026-12-13-int-0026-separate-escape-from-mouse-presses>) for the lost keys and the replacement requirements. Preserve INT-0020 and the U16 record.
+* PROCESS-003/P3: Record the Run, tasks, source checks, and sole fix here. Point the Task DAG and Operator next actions at the remaining delivery.
+
+The new Escape tests compiled against unchanged Swift production code from the triad input. The focused log case exited 1 in 11.53 seconds with no `CloseLog`. The installer case exited 1 in 0.57 seconds with no `CloseSetup`. See `target/u17/triad-fix/escape-red-log.log` and `target/u17/triad-fix/escape-red-setup.log`.
+
+The sole fix removes six press-cancellation routes and adds two window Escape contracts. Final validation uses the release build, five loaded runs of its AppKit contract, prepare, and sanity. The final receipt is separate from the source check. Do not repeat the full check or triad.
 
 ### U16 consumed triad and sole correction
 
@@ -1381,7 +1452,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
-* [U17](<#u17-standard-appkit-key-handling>) takes priority. Check the remaining press routes in the one local full check before the triad. The coordinator owns the PR, optional CodeRabbit review, and merge readback. Keep U17 open until that readback. U16 and U18 are complete.
+* [U17 and U19](<#u17-triad-and-sole-correction>) take priority. The source check and triad are complete. The sole fix worker runs the final build and affected checks. The coordinator owns the PR, optional CodeRabbit review, and merge readback. Keep U17 and U19 open until that readback.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused/unimplemented/unverified. U6 and U7 source merged in PR #14; live panel/drag/grant/filter efficacy and physical acceptance remain separate. Basic assertions/veto remain independent of optional corners, with no ordinary notice. No worker live app, Settings/TCC/input/saver operation occurs, and a local candidate is neither release nor user confirmation.
