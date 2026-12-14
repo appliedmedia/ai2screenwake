@@ -5,74 +5,6 @@ import CoreGraphics
 enum MenuViewFailure: Error {
     case statusButtonUnavailable
     case assetsUnavailable
-    case statusQueueUnavailable
-}
-
-@MainActor
-class StatusApplication: NSApplication {
-    @MainActor
-    private final class Tracking {
-        weak var control: NSControl?
-        weak var window: NSWindow?
-        let cell: NSCell
-        let timestamp: TimeInterval
-        let release: (NSEvent) -> Void
-        var releaseEvent: NSEvent?
-        var finalized = false
-
-        init(control: NSControl, window: NSWindow, cell: NSCell, timestamp: TimeInterval,
-             release: @escaping (NSEvent) -> Void) {
-            self.control = control
-            self.window = window
-            self.cell = cell
-            self.timestamp = timestamp
-            self.release = release
-        }
-
-        func matches(_ event: NSEvent) -> Bool {
-            control?.cell === cell && control?.window === window && window != nil &&
-                event.type == .leftMouseUp && event.windowNumber == window?.windowNumber &&
-                event.timestamp >= timestamp
-        }
-    }
-
-    private var statusTracking: Tracking?
-
-    fileprivate func trackStatusCell(_ cell: NSCell, in view: NSView, event: NSEvent,
-                                     release: @escaping (NSEvent) -> Void, body: () -> Bool) -> Bool {
-        guard let control = view as? NSControl, let window = control.window,
-              control.cell === cell, event.type == .leftMouseDown else { return body() }
-        let previous = statusTracking
-        let tracking = Tracking(control: control, window: window, cell: cell,
-                                timestamp: event.timestamp, release: release)
-        statusTracking = tracking
-        defer { statusTracking = previous }
-        return body()
-    }
-
-    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
-                            inMode mode: RunLoop.Mode, dequeue flag: Bool) -> NSEvent? {
-        let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: flag)
-        if flag, mask.contains(.leftMouseUp), let event, let tracking = statusTracking,
-           tracking.releaseEvent == nil, tracking.matches(event) {
-            tracking.releaseEvent = event
-        }
-        return event
-    }
-
-    override func discardEvents(matching mask: NSEvent.EventTypeMask, before lastEvent: NSEvent?) {
-        guard mask.contains(.keyDown), let event = lastEvent, let tracking = statusTracking,
-              tracking.releaseEvent === event, tracking.matches(event) else {
-            super.discardEvents(matching: mask, before: lastEvent)
-            return
-        }
-        if !tracking.finalized {
-            tracking.finalized = true
-            tracking.release(event)
-        }
-        // NSCell discards before stopTracking; preserve only this gesture's queued keys.
-        super.discardEvents(matching: mask.subtracting(.keyDown), before: lastEvent)
-    }
 }
 
 @MainActor
@@ -197,7 +129,6 @@ private struct StatusPress {
 private final class StatusPointerCell: NSButtonCell {
     var down: ((NSEvent) -> Void)?
     var finish: ((NSPoint, Bool) -> Void)?
-    var beforeDiscard: ((NSEvent, TimeInterval) -> Void)?
     private(set) var performingClick = false
 
     override func performClick(_ sender: Any?) {
@@ -209,12 +140,7 @@ private final class StatusPointerCell: NSButtonCell {
     override func trackMouse(with event: NSEvent, in cellFrame: NSRect, of controlView: NSView,
                              untilMouseUp flag: Bool) -> Bool {
         down?(event)
-        guard let application = NSApplication.shared as? StatusApplication else { return false }
-        return application.trackStatusCell(self, in: controlView, event: event, release: { [weak self] release in
-            self?.beforeDiscard?(release, event.timestamp)
-        }) {
-            super.trackMouse(with: event, in: cellFrame, of: controlView, untilMouseUp: flag)
-        }
+        return super.trackMouse(with: event, in: cellFrame, of: controlView, untilMouseUp: flag)
     }
 
     override func startTracking(at startPoint: NSPoint, in controlView: NSView) -> Bool { true }
@@ -233,7 +159,6 @@ private final class StatusPointerCell: NSButtonCell {
 @MainActor
 final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private static let statusWidth = NSStatusItem.squareLength
-    private static let releaseKeyBudget = 32
     private static let pressPollInterval: TimeInterval = 0.015
     private static let holdDelay: TimeInterval = 0.45
     // Mirrored status items require global press-origin travel, not one window's bounds.
@@ -266,7 +191,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var lastPressWindow: Int?
     private var transientCloseDown: NSEvent?
     private var pressTimer: Timer?
-    private var keyboardTimer: Timer?
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
     private(set) var logWindow: NSWindow?
@@ -288,10 +212,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil,
         emit: @escaping (NativeIntent) -> Void, terminate: @escaping () -> Void
     ) throws {
-        guard NSApplication.shared is StatusApplication else {
-            emit(.rendererFailed)
-            throw MenuViewFailure.statusQueueUnavailable
-        }
         self.emit = emit
         self.terminate = terminate
         self.openURL = openURL
@@ -415,11 +335,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         pointer.down = { [weak self] event in
             _ = self?.routePointer(event, fromButton: true)
         }
-        pointer.beforeDiscard = { [weak self] release, timestamp in
-            guard let self, let press = self.activePress, press.timestamp == timestamp,
-                  release.timestamp >= timestamp, release.windowNumber == press.window else { return }
-            self.prepareRelease(for: press)
-        }
         pointer.finish = { [weak self] _, released in
             guard let self else { return }
             if released {
@@ -453,7 +368,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     deinit {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         pressTimer?.invalidate()
-        keyboardTimer?.invalidate()
     }
 
     private func openMenu() {
@@ -476,8 +390,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private func cancelPress() {
         pressTimer?.invalidate()
         pressTimer = nil
-        keyboardTimer?.invalidate()
-        keyboardTimer = nil
         activePress = nil
         button.highlight(false)
     }
@@ -510,46 +422,11 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     private func finishPress() {
-        guard let initial = activePress else { return }
-        pressTimer?.invalidate()
-        keyboardTimer?.invalidate()
-        if button.window?.windowNumber == initial.window, !initial.held, toggleEnabled {
-            prepareRelease(for: initial)
-        }
-        guard let press = activePress, press.timestamp == initial.timestamp else { return }
+        guard let press = activePress else { return }
         cancelPress()
         if button.window?.windowNumber == press.window, !press.held, toggleEnabled {
             emit(.toggle)
         }
-    }
-
-    private func prepareRelease(for press: StatusPress) {
-        guard !press.held, toggleEnabled else { return }
-        for _ in 0..<Self.releaseKeyBudget {
-            guard activePress?.timestamp == press.timestamp else { return }
-            if !deliverQueuedKey(for: press) { break }
-        }
-        guard activePress?.timestamp == press.timestamp else { return }
-        // An undelivered backlog can still hide cancellation; leave it queued and reject this click.
-        if NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-        ) != nil {
-            cancelPress()
-        }
-    }
-
-    private func deliverQueuedKey(for press: StatusPress) -> Bool {
-        guard let key = NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: true
-        ) else { return false }
-        if activePress?.timestamp == press.timestamp,
-           key.timestamp >= press.timestamp,
-           key.windowNumber == press.window || key.windowNumber == 0 {
-            cancelPress()
-            if key.keyCode == 53 { popover.performClose(nil) }
-        }
-        NSApplication.shared.sendEvent(key)
-        return true
     }
 
     private func routePointer(_ event: NSEvent, fromButton: Bool = false) -> NSEvent? {
@@ -590,7 +467,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             let dismissOnly = !controlClick && (popover.isShown || closedForDown)
             if !dismissOnly, let press = activePress, !press.held, event.timestamp > press.timestamp {
                 finishPress()
-                // Key delivery may have started another press or closed the view.
                 guard activePress == nil, hasProjection else { return nil }
             }
             cancelPress()
@@ -609,16 +485,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 cancelPress()
                 openMenu()
             } else {
-                // Deliver one original app-queued key per tick; a stale head must not hide Escape.
-                let keyboard = Timer(timeInterval: 0.01, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let press = self.activePress, !press.held,
-                              self.deliverQueuedKey(for: press) else { return }
-                    }
-                }
-                keyboardTimer = keyboard
-                RunLoop.main.add(keyboard, forMode: .common)
-                RunLoop.main.add(keyboard, forMode: .eventTracking)
                 let timer = Timer(timeInterval: Self.pressPollInterval, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.pollPress()

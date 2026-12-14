@@ -4,7 +4,7 @@ import AppKit
 import Darwin
 
 @MainActor
-final class MenuContractApplication: StatusApplication {
+final class MenuContractApplication: NSApplication {
     private final class TrackingRelease {
         let windowNumber: Int
         var dequeued = false
@@ -14,12 +14,6 @@ final class MenuContractApplication: StatusApplication {
     }
 
     private var trackingRelease: TrackingRelease?
-    var deliveredKeys: [NSEvent] = []
-    var dequeuedKeys: [NSEvent] = []
-    var keyDequeuesAtMouseUp: [Int] = []
-    var mouseUpBoundary: ((NSEvent) -> Void)?
-    var keyDeliveryBoundary: ((NSEvent) -> Void)?
-    var lastMouseUp: NSEvent?
 
     func observeTrackingRelease(in windowNumber: Int, _ track: () -> Void) -> (dequeued: Bool, waitedAgain: Bool) {
         let release = TrackingRelease(windowNumber: windowNumber)
@@ -36,29 +30,12 @@ final class MenuContractApplication: StatusApplication {
             release.waitedAgain = true
         }
         let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: flag)
-        if flag, let event, event.type == .keyDown { dequeuedKeys.append(event) }
-        if flag, let event, event.type == .leftMouseUp {
-            keyDequeuesAtMouseUp.append(dequeuedKeys.count)
-            lastMouseUp = event
-            if let release = trackingRelease, event.windowNumber == release.windowNumber {
-                release.dequeued = true
-            }
-            mouseUpBoundary?(event)
+        if flag, let event, event.type == .leftMouseUp,
+           let release = trackingRelease, event.windowNumber == release.windowNumber {
+            release.dequeued = true
         }
         return event
     }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown { deliveredKeys.append(event) }
-        if event.type == .keyDown { keyDeliveryBoundary?(event) }
-        super.sendEvent(event)
-    }
-
-}
-
-@MainActor
-final class OriginalKeyEvents {
-    var values: [NSEvent] = []
 }
 
 @MainActor
@@ -280,24 +257,6 @@ func runMenuBarContracts(assets: URL) throws {
                         "The next closed-menu click must toggle once without reopening")
         }
     }
-    func verifyUnrelatedDiscard(before marker: NSEvent, context: String) throws {
-        let delivered = nativeApplication.deliveredKeys.count
-        let key = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: marker.timestamp - 1,
-            windowNumber: marker.windowNumber, context: nil, characters: "z",
-            charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6
-        )!
-        NSApplication.shared.postEvent(key, atStart: true)
-        try require(NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-        ) != nil, "The unrelated discard fixture must actually be queued")
-        NSApplication.shared.discardEvents(matching: .keyDown, before: marker)
-        try require(NSApplication.shared.nextEvent(
-            matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-        ) == nil && nativeApplication.deliveredKeys.count == delivered,
-                    "Out-of-scope discard must retain the original AppKit behavior for \(context)")
-        print("NATIVE_UNRELATED_DISCARD context=\(context) original_behavior=true")
-    }
     func releaseRaceCase(_ name: String, nextPress: Bool) throws {
         routeView.render(text: routeText, flags: routeFlags)
         let before = routeInputs.count
@@ -353,9 +312,6 @@ func runMenuBarContracts(assets: URL) throws {
                    dragX: CGFloat? = nil, outside: Bool = false,
                    escape: Bool = false, cancelKey: UInt16? = nil,
                    disable: Bool = false, refreshDisabled: Bool = false,
-                   staleKey: Bool = false, otherWindowKey: Bool = false,
-                   earlyRelease: Bool = false, staleKeyCount: Int = 1, exhausted: Bool = false,
-                   unrelatedDiscard: Bool = false, retireDuringDelivery: Bool = false,
                    realMouseUp: Bool = false, closing: Bool = false) throws {
         if pressSanity && ![
             "synthetic-up-hold", "synthetic-up-short", "real-up-short", "within-16-point-release",
@@ -370,23 +326,6 @@ func runMenuBarContracts(assets: URL) throws {
         pointer.location = NSPoint(x: 3000, y: 4000)
         let pointerOrigin = pointer.location
         let originalImage = routeView.button.image
-        let deliveredBefore = nativeApplication.deliveredKeys.count
-        let dequeuedBefore = nativeApplication.dequeuedKeys.count
-        let mouseUpsBefore = nativeApplication.keyDequeuesAtMouseUp.count
-        let originalKeys = OriginalKeyEvents()
-        if staleKey {
-            let timestamp = ProcessInfo.processInfo.systemUptime - 1
-            for index in 0..<staleKeyCount {
-                let stale = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: timestamp + Double(index) * 0.000001,
-                    windowNumber: otherWindowKey ? routePopover.host.windowNumber : routeWindow.windowNumber,
-                    context: nil, characters: "y", charactersIgnoringModifiers: "y", isARepeat: false, keyCode: 16
-                )!
-                originalKeys.values.append(stale)
-                NSApplication.shared.postEvent(stale, atStart: false)
-            }
-        }
         let inspect = Timer(timeInterval: held ? 0.5 : 0.05, repeats: false) { _ in
             MainActor.assumeIsolated {
                 noDownToggle = routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners }
@@ -411,16 +350,6 @@ func runMenuBarContracts(assets: URL) throws {
                     pointer.location.x = pointerOrigin.x + dragX - 11
                     NSApplication.shared.postEvent(routed(.leftMouseDragged, x: dragX), atStart: false)
                 }
-                if otherWindowKey {
-                    let key = NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: routePopover.host.windowNumber, context: nil,
-                        characters: "y", charactersIgnoringModifiers: "y", isARepeat: false, keyCode: 16
-                    )!
-                    originalKeys.values.append(key)
-                    NSApplication.shared.postEvent(key, atStart: false)
-                }
                 if let keyCode = escape ? UInt16(53) : cancelKey {
                     let key = NSEvent.keyEvent(
                         with: .keyDown, location: .zero, modifierFlags: [],
@@ -429,8 +358,8 @@ func runMenuBarContracts(assets: URL) throws {
                         charactersIgnoringModifiers: escape ? "\u{1b}" : "x",
                         isARepeat: false, keyCode: keyCode
                     )!
-                    originalKeys.values.append(key)
-                    NSApplication.shared.postEvent(key, atStart: false)
+                    // Check cancellation when AppKit delivers a key, not whether it keeps queued keys.
+                    NSApplication.shared.sendEvent(key)
                 }
                 if disable {
                     var disabled = routeFlags
@@ -447,7 +376,7 @@ func runMenuBarContracts(assets: URL) throws {
                 }
             }
         }
-        for timer in [inspect, release] + (earlyRelease ? [] : [change]) {
+        for timer in [inspect, release, change] {
             RunLoop.main.add(timer, forMode: .common)
             RunLoop.main.add(timer, forMode: .eventTracking)
         }
@@ -456,8 +385,6 @@ func runMenuBarContracts(assets: URL) throws {
             inspect.invalidate()
             release.invalidate()
             change.invalidate()
-            nativeApplication.mouseUpBoundary = nil
-            nativeApplication.keyDeliveryBoundary = nil
         }
         let sent = ProcessInfo.processInfo.systemUptime
         let deadline = Date(timeIntervalSinceNow: held ? 0.65 : 0.15)
@@ -471,49 +398,6 @@ func runMenuBarContracts(assets: URL) throws {
             down = routed(.leftMouseDown, control: control)
         } else {
             down = try dequeueOwn(routed(.leftMouseDown, control: control))
-        }
-        if earlyRelease {
-            if unrelatedDiscard {
-                nativeApplication.mouseUpBoundary = { event in
-                    nativeApplication.mouseUpBoundary = nil
-                    let marker = NSEvent.mouseEvent(
-                        with: .leftMouseUp, location: .zero, modifierFlags: [],
-                        timestamp: event.timestamp + 1, windowNumber: routePopover.host.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: 0
-                    )!
-                    do { try verifyUnrelatedDiscard(before: marker, context: "other-window-during-tracking") }
-                    catch { nativeFailures.append("Unrelated discard failed: \(error)") }
-                }
-            }
-            if retireDuringDelivery {
-                nativeApplication.keyDeliveryBoundary = { _ in
-                    nativeApplication.keyDeliveryBoundary = nil
-                    if let release = nativeApplication.lastMouseUp {
-                        NSApplication.shared.discardEvents(matching: .keyDown, before: release)
-                    }
-                    var disabled = routeFlags
-                    disabled["toggle_enabled"] = false
-                    routeView.render(text: routeText, flags: disabled)
-                }
-            }
-            if escape || otherWindowKey {
-                let key = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: down.timestamp + 0.000001,
-                    windowNumber: otherWindowKey ? routePopover.host.windowNumber : routeWindow.windowNumber,
-                    context: nil, characters: escape ? "\u{1b}" : "y",
-                    charactersIgnoringModifiers: escape ? "\u{1b}" : "y",
-                    isARepeat: false, keyCode: escape ? 53 : 16
-                )!
-                originalKeys.values.append(key)
-                NSApplication.shared.postEvent(key, atStart: false)
-            }
-            noDownToggle = routeInputs.dropFirst(before).allSatisfy { $0 == .queryCorners }
-            if !originalKeys.values.isEmpty {
-                try require(NSApplication.shared.nextEvent(
-                    matching: .keyDown, until: .distantPast, inMode: .eventTracking, dequeue: false
-                ) != nil, "The early-release native fixture must actually have queued keys before tracking")
-            }
         }
         let syntheticUp = routed(.leftMouseUp, timestamp: down.timestamp)
         try require(syntheticUp.timestamp == down.timestamp,
@@ -548,24 +432,11 @@ func runMenuBarContracts(assets: URL) throws {
                         routeView.button.image === originalImage,
                         "SyntheticUpWhilePressed: \(name) must retain button state/icon and permit only the menu's typed corner query before release: \(Array(routeInputs.dropFirst(before)))")
         }
-        let keysAtTrackingReturn = nativeApplication.dequeuedKeys.count - dequeuedBefore
-        if earlyRelease {
-            try require(nativeApplication.keyDequeuesAtMouseUp.count > mouseUpsBefore &&
-                        nativeApplication.keyDequeuesAtMouseUp[mouseUpsBefore] == dequeuedBefore,
-                        "Early release must reach inherited tracking before any timer key dequeue in \(name)")
-            if exhausted {
-                try require(keysAtTrackingReturn > 0 && keysAtTrackingReturn < originalKeys.values.count,
-                            "Release finalization must be bounded and leave overflow keys for normal delivery")
-            }
-            print("NATIVE_EARLY_RELEASE case=\(name) keys_before_up=0 queued=\(originalKeys.values.count) keys_at_tracking_return=\(keysAtTrackingReturn)")
-        }
         pumpRoute(until: deadline)
-        nativeApplication.mouseUpBoundary = nil
-        nativeApplication.keyDeliveryBoundary = nil
         inspect.invalidate()
         release.invalidate()
         change.invalidate()
-        let cancelled = escape || cancelKey != nil || disable || outside || exhausted || retireDuringDelivery || closing ||
+        let cancelled = escape || cancelKey != nil || disable || outside || closing ||
             (dragX != nil && abs(dragX! - 11) > 16)
         let context = control || (held && !cancelled)
         let expected: [NativeIntent] = context ? [.queryCorners] : (cancelled ? [] : [.toggle])
@@ -582,19 +453,6 @@ func runMenuBarContracts(assets: URL) throws {
                     "Only detected hardware release may toggle once, and repeated late Up or held release never changes the icon after \(name)")
         routeView.render(text: routeText, flags: routeFlags)
         print("ACTUAL_STATUS_ROUTE class=\(type(of: routeView.button)) case=\(name) syntheticUp=\(!realMouseUp) downUnchanged=\(noDownToggle) inputs=\(routeInputs.count - before) beforeUp=\(openedBeforeUp) toggleButtonStates=\(Array(toggleButtonStates.dropFirst(togglesBefore)))")
-        if staleKey || otherWindowKey {
-            let delivered = Array(nativeApplication.deliveredKeys.dropFirst(deliveredBefore))
-            let dequeued = Array(nativeApplication.dequeuedKeys.dropFirst(dequeuedBefore))
-            // AppKit serializes queued timestamps to nanoseconds; dequeue-to-send identity stays exact.
-            try require(originalKeys.values.allSatisfy { key in delivered.filter {
-                $0.keyCode == key.keyCode && abs($0.timestamp - key.timestamp) < 0.000000001 &&
-                    $0.windowNumber == key.windowNumber && $0.characters == key.characters &&
-                    $0.modifierFlags == key.modifierFlags
-            }.count == 1 } && dequeued.allSatisfy { key in delivered.filter { $0 === key }.count == 1 } &&
-                        delivered.count == originalKeys.values.count && dequeued.count == delivered.count,
-                        "Every queued original key is delivered exactly once unchanged through normal sendEvent in \(name)")
-            print("NATIVE_ORIGINAL_KEY_DELIVERY case=\(name) originals=\(originalKeys.values.count) delivered=\(delivered.count) unchanged=true")
-        }
     }
     try dismissOpenMenuCase()
     try releaseRaceCase("post-release-travel", nextPress: false)
@@ -627,19 +485,7 @@ func runMenuBarContracts(assets: URL) throws {
     try routeCase("forwarded-window-short", forwarded: true)
     try routeCase("forwarded-window-hold", held: true, forwarded: true)
     try routeCase("forwarded-window-escape", held: true, forwarded: true, escape: true)
-    try routeCase("stale-key-current-escape", escape: true, staleKey: true)
-    try routeCase("stale-key-only", staleKey: true)
-    try routeCase("other-window-key-only", otherWindowKey: true)
-    try routeCase("early-backlog-current-escape", escape: true, staleKey: true, earlyRelease: true, staleKeyCount: 8)
-    try routeCase("early-stale-backlog-only", staleKey: true, earlyRelease: true, staleKeyCount: 8)
-    try routeCase("early-other-window-key-only", otherWindowKey: true, earlyRelease: true)
-    try routeCase("early-exhausted-backlog", escape: true, staleKey: true,
-                  earlyRelease: true, staleKeyCount: 64, exhausted: true)
-    try routeCase("early-unrelated-discard", earlyRelease: true, unrelatedDiscard: true)
-    try routeCase("early-reentrant-retirement", staleKey: true, earlyRelease: true,
-                  staleKeyCount: 8, retireDuringDelivery: true)
     routeView.render(text: routeText, flags: routeFlags)
-    try verifyUnrelatedDiscard(before: routed(.leftMouseUp), context: "outside-tracking")
     let beforeActivation = routeInputs.count
     let beforeActivationMenu = routePopover.presentations
     routeView.button.performClick(nil)
