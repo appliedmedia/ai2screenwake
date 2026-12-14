@@ -181,6 +181,7 @@ The installed app is ad-hoc signed with its cdhash as the designated requirement
   * `[_]` Land `StatusHoverPopup` and verify the installed fix with a physical hover on m5. The fixture test is not physical proof.
 * Red on `fd56311`: The Swift harness compiled in 5.41 seconds. `ScreenWakeContracts <absolute-assets-path> --status-hover-only` exited 1 in 1.57 seconds because no AppKit popup appeared after the fixture dwell.
 * Source green: The harness compiled in 5.62 seconds. The same selector exited 0 in 1.77 seconds. It verified a 210 x 66 point panel below the fixture button. The existing AppKit routes and the new case passed together in 2.65 seconds. Optimized production Swift compiled without launching the app. Rust 1.98.0 passed all five `@tooltip_bullets` scenarios and 20 steps.
+* The [sole triad correction](<#u21-triad-and-sole-correction>) covers idle sampling and pending Quit. Physical hover of the installed fix remains open.
 
 ### 2026-12-14 INT-0027: Bring the drag window forward
 
@@ -968,6 +969,28 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U21 triad and sole correction
+
+The `status-hover-popup` triad reviewed `b834c09dc7d6298fb2693459054c584bd4805abb` against `fd563110c1c27af39dcbfc5c9aeda984f8538099`. Source receipt: `msg_dc70859d5e4f`. Sole correction: Task `task_04b83a34e203` and Dispatch `ctx_35bb0161310b`.
+
+Correction baseline: `mod:c65+s85='copilot:gpt-5.6-terra:1M:xhigh'`. The active session used `gpt-6.2-sol`, `long_context` and `max`.
+
+* `cargo xtask sanity`, `1797277732788-55354`: 25 foundation scenarios, exit 0 in 1.16 runner seconds. This run did not exercise the popup.
+* `cargo xtask check`, `1797277734213-55403`: 416 scenarios and 33 AppKit groups, exit 0 in 169.62 runner seconds. External wall time was not retained. This is the one full check on the triad input.
+* ARCH review `msg_124d1208d6b0`, Task `task_a1178adb75d7`, Dispatch `ctx_30bf8666ea72`:
+  * ARCH-001 (P2): The 60-ms timer ran continuously, even with the pointer away from the TV. Poll at 250 ms when hover is not possible. Keep 60-ms sampling for hover candidates. Use timer tolerance at both rates.
+  * ARCH-002 (P3): A queued render could rearm hover after Quit. Both Quit paths now suspend it at once. Only a rejection after Rust admits the current Quit can resume the timer. A flag left set by an earlier rejection does not count.
+* QUALITY review `msg_ca4842e3fb64`, Task `task_6df328531172`, Dispatch `ctx_c1d1f2f68485`: No actionable findings.
+* PROCESS-1, review `msg_f2dc550f3e27`, Task `task_a2f261b2dcd0`, Dispatch `ctx_c21eb0251ed2`: No affected-sanity receipt covers the clean triad input before the full check. The earlier focused source check and foundation sanity do not fill that gap. Time the final `--status-hover-only` run with preparation on the final committed head before recording `validated_final_sha`.
+
+`HoverIdleCadence` and `HoverPendingQuit` compiled on unchanged `b834c09` in 5.82 seconds. They failed in 2.85 seconds with exit 1. The fixture read five samples outside the TV in 320 ms and five after the stale renders.
+
+The corrected fixture observed one idle sample in 320 ms. It drove the same timer handler for the remaining checks to keep the selection within the sanity budget. It checked the faster cadence on entry and the return to idle on leave. It also verified a fresh dwell after Rust rejected Quit. Preparation took 5.89 seconds and the focused run exited 0 in 0.80 seconds on working source.
+
+The coordinator's m5 witness on `b834c09` used the canonical build inputs and a real AppKit status item. The fixture pointer used the actual status anchor without moving the hardware pointer or taking focus. WindowServer showed a 210 x 66 point panel at layer 101. Capture and OCR read No Sleep, Prevent corner sleep, Version and Website. The panel dismissed on exit. This is visible-window evidence, not a physical hover of the installed app.
+
+Final validation is the release build, prepare, sanity and the same-build `--status-hover-only` check on clean committed HEAD. Count `swift-contract-prepare` and the focused run in the affected-sanity time. Do not repeat the full check or the triad. Keep U21 and INT-0028 open through physical verification on m5.
 
 ### U20 triad and sole correction
 

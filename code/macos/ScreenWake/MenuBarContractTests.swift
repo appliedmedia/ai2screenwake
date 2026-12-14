@@ -894,6 +894,8 @@ func runStatusHoverContracts(assets: URL) throws {
     var samples = 0
     var inputs: [NativeIntent] = []
     var exits = 0
+    var hoverTimer: Timer?
+    var runHoverTimer = true
     let view = try MenuBarController(
         assets: assets,
         makeStatusButton: { _ in
@@ -904,6 +906,10 @@ func runStatusHoverContracts(assets: URL) throws {
         orderStatusHover: { panel in
             panel.alphaValue = 0
             panel.orderFrontRegardless()
+        },
+        scheduleHoverTimer: { timer in
+            hoverTimer = timer
+            if runHoverTimer { RunLoop.main.add(timer, forMode: .common) }
         },
         emit: { inputs.append($0) }, terminate: { exits += 1 }
     )
@@ -931,13 +937,11 @@ func runStatusHoverContracts(assets: URL) throws {
         if !value() { throw MenuContractFailure.failed("StatusHoverPopup: \(why)") }
     }
     func sample(after elapsed: TimeInterval = 0) throws {
-        let before = samples
-        pointer.uptime += elapsed
-        let deadline = DispatchTime.now() + .seconds(1)
-        while samples == before && DispatchTime.now() < deadline {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        guard let hoverTimer, hoverTimer.isValid else {
+            throw MenuContractFailure.failed("StatusHoverPopup: no active timer to sample the fixture pointer")
         }
-        try require(samples > before, "the native timer did not sample the fixture pointer")
+        pointer.uptime += elapsed
+        hoverTimer.fire()
     }
     let tooltip = """
         \u{2022} No Sleep: Off
@@ -961,11 +965,23 @@ func runStatusHoverContracts(assets: URL) throws {
     let center = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
     let outside = NSPoint(x: center.x, y: buttonFrame.minY - 5)
     pointer.location = outside
-    try sample()
+    let beforeIdle = samples
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.32))
+    let idleSamples = samples - beforeIdle
+    try require((1...2).contains(idleSamples), "HoverIdleCadence: expected one or two outside samples in 320 ms, got \(idleSamples)")
+    guard let idleTimer = hoverTimer, idleTimer.isValid else {
+        throw MenuContractFailure.failed("StatusHoverPopup: outside sampling must stay available")
+    }
+    let idleInterval = idleTimer.timeInterval
+    // Measure real idle callbacks, then drive the same timer handler without waiting for its cadence.
+    runHoverTimer = false
+    idleTimer.fireDate = .distantFuture
     let keyBefore = NSApplication.shared.keyWindow
     let activeBefore = NSApplication.shared.isActive
     pointer.location = center
     try sample()
+    try require((hoverTimer?.timeInterval ?? .infinity) < idleInterval,
+                "entering the TV must switch to responsive polling")
     try sample(after: 0.3)
     try require(visiblePopup() == nil, "a popup appeared before the hover dwell")
     try sample(after: 0.55)
@@ -999,7 +1015,8 @@ func runStatusHoverContracts(assets: URL) throws {
                 "an open popup must follow the latest projected text")
     pointer.location = outside
     try sample()
-    try require(!panel.isVisible, "leaving the TV must hide the popup")
+    try require(!panel.isVisible && hoverTimer?.timeInterval == idleInterval,
+                "leaving the TV must hide the popup and return to idle cadence")
     pointer.location = center
     pointer.buttons = 2
     try sample(after: 1)
@@ -1022,6 +1039,10 @@ func runStatusHoverContracts(assets: URL) throws {
     NSApplication.shared.sendEvent(down)
     try require(!panel.isVisible, "status Down must hide the popup before the next timer sample")
     pointer.buttons = 0
+    let releaseDeadline = DispatchTime.now() + .seconds(1)
+    while inputs.isEmpty && DispatchTime.now() < releaseDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
     try sample()
     try require(!panel.isVisible && inputs == [.toggle], "release must toggle once and leave the popup hidden")
     try sample(after: 0.85)
@@ -1029,20 +1050,42 @@ func runStatusHoverContracts(assets: URL) throws {
     try require(view.button.accessibilityCustomActions()?.first?.handler?() == true &&
                 view.popover.isShown && view.popover.contentViewController?.view.window?.alphaValue == 0 &&
                 !panel.isVisible, "opening the invisible dropdown must hide the popup")
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-    pointer.uptime += 1
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    try sample()
+    try sample(after: 1)
     try require(view.popover.isShown && !panel.isVisible, "the popup must stay hidden while the dropdown is open")
     view.popover.close()
     try sample()
     try sample(after: 0.85)
     try require(panel.isVisible && inputs == [.toggle, .queryCorners],
                 "hover must resume after dismissal without sending any new actions")
+
+    let observed = ObservedMenu()
+    observed.attach(view)
+    var rejected = flags
+    rejected["termination_failed"] = true
+    observed.observed(text: updated, flags: flags)
+    observed.observed(text: updated, flags: rejected)
+    view.quit()
+    try require(!panel.isVisible && inputs == [.toggle, .queryCorners, .quit], "Quit must hide the panel and send one intent")
+    let beforePending = samples
+    try drainMainQueue(after: "a pre-Quit render and an earlier rejection")
+    try require(hoverTimer?.isValid != true && samples == beforePending && !panel.isVisible,
+                "HoverPendingQuit: pre-Quit renders must not schedule a timer")
+
+    var admitted = flags
+    admitted["quit_enabled"] = false
+    observed.receive(text: updated, flags: admitted)
+    observed.receive(text: updated, flags: rejected)
+    try sample()
+    try require(!panel.isVisible, "Rust's rejection of the current Quit must start a fresh dwell")
+    try sample(after: 0.85)
+    try require(panel.isVisible, "hover must resume after Rust rejects the current Quit")
+
     view.render(text: [:], flags: ["terminate": true])
-    let beforeShutdown = samples
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-    try require(!panel.isVisible && samples == beforeShutdown && exits == 1,
+    try require(!panel.isVisible && hoverTimer?.isValid != true && exits == 1,
                 "the terminal render must hide the popup and stop the timer")
+    print("Given a pointer outside the TV, When the native run loop idles, Then it samples only at the slower cadence (\(idleSamples) in 320 ms)")
+    print("Given a pending Quit, When pre-Quit renders arrive, Then hover stays suspended until Rust rejects the current Quit")
     print("Given a shown status popup, When the pointer leaves, presses, opens the dropdown, or the renderer shuts down, Then the popup hides without changing intent routing")
 }
 

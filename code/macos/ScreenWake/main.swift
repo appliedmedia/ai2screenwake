@@ -126,14 +126,14 @@ final class ScreenWakeApplication: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationApproved { return .terminateNow }
-        controller?.stopStatusHover()
+        controller?.suspendStatusHoverForQuit()
         terminationPending = true
         host?.emit(intent: .quit)
         return .terminateLater
     }
 
     func finishTermination() {
-        controller?.stopStatusHover()
+        controller?.suspendStatusHoverForQuit()
         terminationApproved = true
         if terminationPending {
             reply(true)

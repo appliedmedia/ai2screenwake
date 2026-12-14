@@ -224,9 +224,12 @@ private final class StatusHoverPanel: NSPanel {
 
 @MainActor
 final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
+    private enum HoverQuit { case requested, admitted }
+
     private static let statusWidth = NSStatusItem.squareLength
     private static let pressPollInterval: TimeInterval = 0.015
     private static let holdDelay: TimeInterval = 0.45
+    private static let idleHoverPollInterval: TimeInterval = 0.25
     private static let hoverPollInterval: TimeInterval = 0.06
     private static let hoverDelay: TimeInterval = 0.65
     // Mirrored status items require global press-origin travel, not one window's bounds.
@@ -251,6 +254,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let mouseLocation: () -> NSPoint
     private let uptime: () -> TimeInterval
     private let orderStatusHover: @MainActor (NSPanel) -> Void
+    private let scheduleHoverTimer: @MainActor (Timer) -> Void
     private let settingsWindow: @MainActor () -> SettingsWindowAnchor?
     private let beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)?
     private let images: [String: NSImage]
@@ -264,6 +268,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var hoverTimer: Timer?
     private var hoverStarted: TimeInterval?
     private var hoverPanel: StatusHoverPanel?
+    private var hoverQuit: HoverQuit?
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
     private(set) var logWindow: NSWindow?
@@ -283,6 +288,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         orderStatusHover: @escaping @MainActor (NSPanel) -> Void = { $0.orderFrontRegardless() },
+        scheduleHoverTimer: @escaping @MainActor (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) },
         settingsWindow: @escaping @MainActor () -> SettingsWindowAnchor? = { SettingsWindowAnchor.current() },
         beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil,
         emit: @escaping (NativeIntent) -> Void, terminate: @escaping () -> Void
@@ -296,6 +302,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         self.mouseLocation = mouseLocation
         self.uptime = uptime
         self.orderStatusHover = orderStatusHover
+        self.scheduleHoverTimer = scheduleHoverTimer
         self.settingsWindow = settingsWindow
         self.beginSetupDrag = beginSetupDrag
         self.popover = suppliedPopover ?? NSPopover()
@@ -449,13 +456,20 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         hoverTimer?.invalidate()
     }
 
-    private func startStatusHover() {
-        guard displaySurfaces, hoverTimer == nil else { return }
-        let timer = Timer(timeInterval: Self.hoverPollInterval, repeats: true) { [weak self] _ in
+    private func setHoverCadence(_ interval: TimeInterval) {
+        guard displaySurfaces, hoverQuit == nil, hoverTimer?.timeInterval != interval else { return }
+        hoverTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollStatusHover() }
         }
+        timer.tolerance = interval / 10
         hoverTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        scheduleHoverTimer(timer)
+    }
+
+    func suspendStatusHoverForQuit() {
+        if hoverQuit == nil { hoverQuit = .requested }
+        stopStatusHover()
     }
 
     func stopStatusHover() {
@@ -467,6 +481,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private func hideStatusHover() {
         hoverStarted = nil
         if let hoverPanel, hoverPanel.isVisible { hoverPanel.orderOut(nil) }
+        if hoverTimer != nil { setHoverCadence(Self.idleHoverPollInterval) }
     }
 
     private func pollStatusHover() {
@@ -484,6 +499,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let now = uptime()
         let started = hoverStarted ?? now
         hoverStarted = started
+        setHoverCadence(Self.hoverPollInterval)
         guard now - started >= Self.hoverDelay else { return }
         guard let tooltip = button.accessibilityHelp(), !tooltip.isEmpty,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else {
@@ -641,7 +657,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         emit(.showLog)
     }
     @objc func quit() {
-        stopStatusHover()
+        suspendStatusHoverForQuit()
         popover.performClose(nil)
         emit(.quit)
     }
@@ -654,7 +670,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     func render(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
         if flags["terminate"] == true {
-            stopStatusHover()
+            suspendStatusHoverForQuit()
             cancelPress()
             hasProjection = false
             stopSetup()
@@ -731,10 +747,13 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         button.setAccessibilityHelp(tooltip)
         button.setAccessibilityLabel(accessible)
         button.setAccessibilityValue(status)
-        if quitEnabled {
-            startStatusHover()
-        } else {
+        if !quitEnabled {
+            hoverQuit = .admitted
             stopStatusHover()
+        } else {
+            // Rust can repeat the previous failure until it admits the next Quit.
+            if hoverQuit == .admitted && flags["termination_failed"] == true { hoverQuit = nil }
+            if hoverTimer == nil { setHoverCadence(Self.idleHoverPollInterval) }
         }
         button.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: openMenu, handler: { [weak self] in
