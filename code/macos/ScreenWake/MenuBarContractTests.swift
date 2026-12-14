@@ -77,6 +77,14 @@ enum MenuContractFailure: Error {
     case failed(String)
 }
 
+private func hoverFixtureCopy(protection: String = "Off") -> [String: String] {
+    [
+        "hover_protection_label": "No Sleep:", "hover_protection_value": protection,
+        "hover_corner_label": "Prevent corner sleep:", "hover_corner_value": "Click to install",
+        "hover_version_label": "Version:", "hover_log_label": "Log file:", "hover_site_label": "Website:",
+    ]
+}
+
 @MainActor
 private func orderInvisible(_ window: NSWindow) {
     window.alphaValue = 0
@@ -208,7 +216,7 @@ func runMenuBarContracts(assets: URL) throws {
         "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website",
         "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
-    ]
+    ].merging(hoverFixtureCopy()) { current, _ in current }
     let routeFlags = ["terminate": false, "log_visible": false, "quit_enabled": true,
                       "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
                       "corner_installed": false, "corner_on": true]
@@ -622,7 +630,7 @@ func runMenuBarContracts(assets: URL) throws {
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
         "log_title": "20261117tu100720_ai2sw.log", "log_text": "/private/example/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log\n0  Power:Session:Protection:Query",
-    ]
+    ].merging(hoverFixtureCopy(protection: "Pending")) { current, _ in current }
     var flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
                  "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
@@ -885,7 +893,9 @@ func runMenuBarContracts(assets: URL) throws {
 
 @MainActor
 func runStatusHoverContracts(assets: URL) throws {
-    _ = MenuContractApplication.shared
+    guard let application = MenuContractApplication.shared as? MenuContractApplication else {
+        throw MenuContractFailure.failed("Status hover contracts require the nonpresenting contract application")
+    }
     NSApplication.shared.setActivationPolicy(.prohibited)
     guard let display = NSScreen.screens.first else {
         throw MenuContractFailure.failed("Status hover contracts require an AppKit display")
@@ -893,6 +903,10 @@ func runStatusHoverContracts(assets: URL) throws {
     let pointer = MenuContractPointer()
     var samples = 0
     var inputs: [NativeIntent] = []
+    var userInputs: [NativeIntent] { inputs.filter { $0 != .inspectCorners } }
+    var linkDismissals: [Bool] = []
+    var openedURLs: [URL] = []
+    weak var orderedPanel: NSPanel?
     var exits = 0
     var hoverTimer: Timer?
     var runHoverTimer = true
@@ -901,9 +915,11 @@ func runStatusHoverContracts(assets: URL) throws {
         makeStatusButton: { _ in
             (nil, NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 24, height: 28)))
         },
+        openURL: { openedURLs.append($0); return true },
         pressedMouseButtons: { pointer.readButtons() },
         mouseLocation: { samples += 1; return pointer.location }, uptime: { pointer.uptime },
         orderStatusHover: { panel in
+            orderedPanel = panel
             panel.alphaValue = 0
             panel.orderFrontRegardless()
         },
@@ -911,7 +927,12 @@ func runStatusHoverContracts(assets: URL) throws {
             hoverTimer = timer
             if runHoverTimer { RunLoop.main.add(timer, forMode: .common) }
         },
-        emit: { inputs.append($0) }, terminate: { exits += 1 }
+        emit: {
+            inputs.append($0)
+            if [.openInfo, .openSetup, .showLog].contains($0) {
+                linkDismissals.append(orderedPanel?.isVisible == false)
+            }
+        }, terminate: { exits += 1 }
     )
     let anchor = NSWindow(
         contentRect: NSRect(x: display.visibleFrame.maxX - 24, y: display.frame.maxY - 28, width: 24, height: 28),
@@ -949,21 +970,26 @@ func runStatusHoverContracts(assets: URL) throws {
         \u{2022} Version: \(buildVersion())
         \u{2022} Website: https://ai2sw.info
         """
+    let website = "https://ai2sw.info"
+    let logName = "20261214mo125054_ai2sw.log"
+    let logPath = "/private/fixture/Library/Logs/AI2ScreenWake/\(logName)"
+    let logLink = "…/AI2ScreenWake/\(logName)"
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
         "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...", "open_menu": "Open menu",
         "quit": "Quit", "error": "", "tooltip": tooltip, "cycle_preview": "Cycle TV",
         "log_title": "ai2sw.log", "log_text": "", "version": buildVersion(),
-        "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website",
+        "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website", "info_url": website,
         "corner_help": "Prevent corner sleep: Install",
-    ]
+        "hover_log_value": logLink, "hover_log_path": logPath,
+    ].merging(hoverFixtureCopy()) { current, _ in current }
     let flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
                  "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
     view.render(text: text, flags: flags)
     let buttonFrame = anchor.convertToScreen(view.button.convert(view.button.bounds, to: nil))
     let center = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
-    let outside = NSPoint(x: center.x, y: buttonFrame.minY - 5)
+    let outside = NSPoint(x: buttonFrame.minX - 5, y: center.y)
     pointer.location = outside
     let beforeIdle = samples
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.32))
@@ -985,32 +1011,64 @@ func runStatusHoverContracts(assets: URL) throws {
     try sample(after: 0.3)
     try require(visiblePopup() == nil, "a popup appeared before the hover dwell")
     try sample(after: 0.55)
-    guard let panel = visiblePopup(),
-          let label = panel.contentView?.subviews.compactMap({ $0 as? NSTextField }).first else {
-        throw MenuContractFailure.failed("StatusHoverPopup: no AppKit popup label appeared after the fixture pointer dwelled over the TV")
+    guard let panel = visiblePopup() else {
+        throw MenuContractFailure.failed("StatusHoverPopup: no AppKit popup appeared after the fixture pointer dwelled over the TV")
+    }
+    func visibleLinks() -> [NSButton] {
+        (panel.contentView?.subviews.compactMap { $0 as? NSButton } ?? [])
+            .filter { !$0.isHidden }
+            .sorted { $0.frame.midY > $1.frame.midY }
+    }
+    func link(named name: String) throws -> NSButton {
+        guard let link = visibleLinks().first(where: { $0.attributedTitle.string == name }) else {
+            throw MenuContractFailure.failed("StatusHoverPopup: no visible link named \(name)")
+        }
+        return link
     }
     let top = min(buttonFrame.minY, display.visibleFrame.maxY)
     try require(display.visibleFrame.contains(panel.frame) && panel.frame.maxX == display.visibleFrame.maxX &&
                 panel.frame.maxY <= top && top - panel.frame.maxY <= 4,
                 "popup \(panel.frame) must stay just below the button \(buttonFrame), inside the display")
-    try require(label.stringValue == tooltip, "the popup must show the exact projected lines")
-    try require(!label.isEditable && !label.isSelectable, "the popup label must be read-only and nonselectable")
-    try require(panel.contentView?.bounds.contains(label.frame) == true,
-                "popup label \(label.frame) must fit inside \(String(describing: panel.contentView?.bounds))")
+    let shownRequests = inputs
+    pointer.location = NSPoint(x: center.x, y: (buttonFrame.minY + panel.frame.maxY) / 2)
+    try sample()
+    let gapRetained = panel.isVisible
+    pointer.location = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+    try sample()
+    try require(gapRetained && panel.isVisible && shownRequests == [.inspectCorners] && inputs == shownRequests,
+                "crossing the gap into the popup must retain it and refresh trust once on show; " +
+                "gap retained: \(gapRetained), panel retained: \(panel.isVisible), requests: \(shownRequests)/\(inputs)")
+    pointer.location = center
+    let captions = panel.contentView?.subviews.compactMap { $0 as? NSTextField } ?? []
+    try require(captions.map(\.stringValue) == [
+        "• No Sleep: Off", "• Prevent corner sleep:", "• Version: \(buildVersion())", "• Log file:", "• Website:"
+    ], "the popup must lay out the labeled projection rather than use the status help as content")
+    try require(captions.allSatisfy { !$0.isEditable && !$0.isSelectable &&
+                panel.contentView?.bounds.contains($0.frame) == true },
+                "the popup captions must be read-only and fit")
+    try require(visibleLinks().map { $0.attributedTitle.string } == ["Click to install", logLink, website] &&
+                visibleLinks().allSatisfy { $0.accessibilityRole() == .link && $0.isEnabled &&
+                panel.contentView?.bounds.contains($0.frame) == true },
+                "the three usable links must fit and place the website last")
+    let file = try link(named: logLink)
+    try require(file.alignment == .right && file.cell?.lineBreakMode == .byTruncatingHead &&
+                file.accessibilityHelp() == logPath && file.toolTip == logPath,
+                "the file's name must stay at the right and its full path must be discoverable")
     try require(view.button.accessibilityHelp() == tooltip && view.button.toolTip == nil &&
                 view.statusLine.toolTip == tooltip, "the TV must keep the same AX help without a native tooltip")
-    try require(panel.alphaValue == 0 && panel.ignoresMouseEvents && !panel.canBecomeKey &&
+    try require(panel.alphaValue == 0 && !panel.ignoresMouseEvents && !panel.canBecomeKey &&
                 !panel.canBecomeMain && !panel.isKeyWindow && !panel.isMainWindow &&
                 NSApplication.shared.keyWindow === keyBefore && NSApplication.shared.isActive == activeBefore,
-                "the invisible popup must not become key, activate the app, or intercept the mouse")
-    print("Given a projected tooltip, When the fixture pointer dwells, Then four lines appear without focus or input capture at \(panel.frame) below \(buttonFrame)")
+                "the link panel must handle its own mouse events without activating or taking focus")
+    print("Given projected status rows, When the pointer dwells and crosses the gap, Then the panel stays visible and trust refreshes once")
 
     var updated = text
     let updatedTooltip = tooltip.replacingOccurrences(of: "No Sleep: Off", with: "No Sleep: On")
     updated["tooltip"] = updatedTooltip
+    updated["hover_protection_value"] = "On"
     view.render(text: updated, flags: flags)
     try sample()
-    try require(visiblePopup() === panel && label.stringValue == updatedTooltip &&
+    try require(visiblePopup() === panel && captions.first?.stringValue == "• No Sleep: On" &&
                 view.button.accessibilityHelp() == updatedTooltip,
                 "an open popup must follow the latest projected text")
     pointer.location = outside
@@ -1040,11 +1098,11 @@ func runStatusHoverContracts(assets: URL) throws {
     try require(!panel.isVisible, "status Down must hide the popup before the next timer sample")
     pointer.buttons = 0
     let releaseDeadline = DispatchTime.now() + .seconds(1)
-    while inputs.isEmpty && DispatchTime.now() < releaseDeadline {
+    while userInputs.isEmpty && DispatchTime.now() < releaseDeadline {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
     try sample()
-    try require(!panel.isVisible && inputs == [.toggle], "release must toggle once and leave the popup hidden")
+    try require(!panel.isVisible && userInputs == [.toggle], "release must toggle once and leave the popup hidden")
     try sample(after: 0.85)
     try require(panel.isVisible, "the popup must return after the click")
     try require(view.button.accessibilityCustomActions()?.first?.handler?() == true &&
@@ -1056,17 +1114,20 @@ func runStatusHoverContracts(assets: URL) throws {
     view.popover.close()
     try sample()
     try sample(after: 0.85)
-    try require(panel.isVisible && inputs == [.toggle, .queryCorners],
-                "hover must resume after dismissal without sending any new actions")
+    try require(panel.isVisible && userInputs == [.toggle, .queryCorners],
+                "hover must resume after dismissal without sending another user action")
 
     let observed = ObservedMenu()
     observed.attach(view)
     var rejected = flags
     rejected["termination_failed"] = true
+    rejected["setup_enabled"] = false
+    var beforeQuit = rejected
+    beforeQuit["setup_enabled"] = true
     observed.observed(text: updated, flags: flags)
-    observed.observed(text: updated, flags: rejected)
+    observed.observed(text: updated, flags: beforeQuit)
     view.quit()
-    try require(!panel.isVisible && inputs == [.toggle, .queryCorners, .quit], "Quit must hide the panel and send one intent")
+    try require(!panel.isVisible && userInputs == [.toggle, .queryCorners, .quit], "Quit must hide the panel and send one intent")
     let beforePending = samples
     try drainMainQueue(after: "a pre-Quit render and an earlier rejection")
     try require(hoverTimer?.isValid != true && samples == beforePending && !panel.isVisible,
@@ -1076,16 +1137,107 @@ func runStatusHoverContracts(assets: URL) throws {
     admitted["quit_enabled"] = false
     observed.receive(text: updated, flags: admitted)
     observed.receive(text: updated, flags: rejected)
+    let afterRejected = inputs.count
     try sample()
     try require(!panel.isVisible, "Rust's rejection of the current Quit must start a fresh dwell")
     try sample(after: 0.85)
-    try require(panel.isVisible, "hover must resume after Rust rejects the current Quit")
+    try require(panel.isVisible && inputs.count == afterRejected,
+                "hover must resume after a rejected Quit without querying unavailable corner controls")
+    view.render(text: updated, flags: flags)
+    try sample()
+
+    func reopen() throws {
+        let before = inputs.count
+        pointer.location = center
+        try sample()
+        try require(!panel.isVisible, "a dismissed panel must wait for a fresh dwell")
+        try sample(after: 0.85)
+        try require(panel.isVisible && Array(inputs.dropFirst(before)) == [.inspectCorners],
+                    "each newly shown panel must refresh trust once")
+    }
+
+    func click(_ link: NSButton, sends intent: NativeIntent?) throws {
+        let point = link.convert(NSPoint(x: link.bounds.midX, y: link.bounds.midY), to: nil)
+        let released = intent != nil ? point : NSPoint(x: 2, y: point.y)
+        pointer.location = panel.convertPoint(toScreen: point)
+        try sample()
+        let before = inputs.count
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        guard let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: timestamp,
+            windowNumber: panel.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: released, modifierFlags: [], timestamp: timestamp + 0.01,
+            windowNumber: panel.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 0
+        ) else {
+            throw MenuContractFailure.failed("Cannot construct local hover link events")
+        }
+        try require(panel.contentView?.hitTest(point) === link && link.acceptsFirstMouse(for: down),
+                    "the inactive panel must hit the link and accept its first click")
+        pointer.buttons = 1
+        let waits = application.observeEventWaits("Hover link Down") { panel.sendEvent(down) }
+        try sample()
+        try require(!waits.unexpectedWait && panel.isVisible && link.isHighlighted && inputs.count == before,
+                    "the inactive panel must accept Down and stay visible without dispatching before Up")
+        pointer.buttons = 0
+        pointer.location = panel.convertPoint(toScreen: released)
+        panel.sendEvent(up)
+        if let intent {
+            try require(Array(inputs.dropFirst(before)) == [intent] && !panel.isVisible &&
+                        linkDismissals.last == true,
+                        "link \(intent) must dismiss before emitting only its typed intent")
+        } else {
+            try require(inputs.count == before && panel.isVisible && !link.isHighlighted,
+                        "releasing beside the link must cancel the press without leaving the panel")
+        }
+        try require(NSApplication.shared.keyWindow === keyBefore &&
+                    NSApplication.shared.isActive == activeBefore,
+                    "native link input must not take focus or activate the app")
+    }
+
+    let install = try link(named: "Click to install")
+    try click(install, sends: nil)
+    try click(install, sends: .openSetup)
+    let afterInstall = inputs.count
+    _ = install.accessibilityPerformPress()
+    try require(inputs.count == afterInstall, "a dismissed link must not dispatch")
+    try reopen()
+    try click(link(named: logLink), sends: .showLog)
+    try reopen()
+    try click(link(named: website), sends: .openInfo)
+    try require(openedURLs.isEmpty && view.logWindow == nil && view.setupWindow == nil,
+                "hover links must wait for their existing Rust effects")
+    var effect = flags
+    effect["open_info"] = true
+    view.render(text: updated, flags: effect)
+    try require(openedURLs.map(\.absoluteString) == [website] && inputs.last == .infoOpened,
+                "the website link must use the existing render effect and completion")
+
+    try reopen()
+    var installed = flags
+    installed["corner_installed"] = true
+    updated["hover_corner_value"] = "Installed, On"
+    updated.removeValue(forKey: "hover_log_value")
+    updated.removeValue(forKey: "hover_log_path")
+    view.render(text: updated, flags: installed)
+    let beforeStale = inputs.count
+    _ = install.accessibilityPerformPress()
+    try require(inputs.count == beforeStale, "a stale Install link must not change the newly installed preference")
+    try sample()
+    try require(visibleLinks().map { $0.attributedTitle.string } == ["Show Log...", website],
+                "installed corners must not link to setup and an unavailable path must leave Show Log reachable")
+    let showLogLink = try link(named: "Show Log...")
+    try require(showLogLink.accessibilityPerformPress() && userInputs.last == .showLog &&
+                linkDismissals.last == true && !panel.isVisible,
+                "the fallback log link must support native accessibility Press")
+    try reopen()
 
     view.render(text: [:], flags: ["terminate": true])
     try require(!panel.isVisible && hoverTimer?.isValid != true && exits == 1,
                 "the terminal render must hide the popup and stop the timer")
     print("Given a pointer outside the TV, When the native run loop idles, Then it samples only at the slower cadence (\(idleSamples) in 320 ms)")
     print("Given a pending Quit, When pre-Quit renders arrive, Then hover stays suspended until Rust rejects the current Quit")
+    print("Given a shown panel, When its links receive native input, Then each dismisses before the existing typed action")
     print("Given a shown status popup, When the pointer leaves, presses, opens the dropdown, or the renderer shuts down, Then the popup hides without changing intent routing")
 }
 
@@ -1148,7 +1300,7 @@ func runInstallerWindowContracts(assets: URL) throws {
         "setup_drag_label": "Drag AI2ScreenWake to the panel above",
         "setup_message": "",
         "setup_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-    ]
+    ].merging(hoverFixtureCopy()) { current, _ in current }
     var flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
                  "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]

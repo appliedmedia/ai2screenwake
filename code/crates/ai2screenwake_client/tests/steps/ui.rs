@@ -343,6 +343,19 @@ fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
     );
 }
 
+#[then(expr = "the hover panel projects {string} and leaves Show Log available without a filename")]
+fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
+    let view = last(world);
+    assert_eq!(
+        view.text.get("hover_corner_value").map(String::as_str),
+        Some(corner.as_str())
+    );
+    assert_eq!(view.text["hover_protection_value"], "Off");
+    assert_eq!(view.text["show_log"], "Show Log...");
+    assert!(!view.text.contains_key("hover_log_path"));
+    assert!(!view.flags["log_visible"]);
+}
+
 #[given("a private menu with a denied optional corner acquisition")]
 fn optional_permission_menu(world: &mut Menu) {
     inactive_menu(world, "Unconfigured".into());
@@ -986,6 +999,43 @@ fn query_corner_control(world: &mut Menu) {
         .as_ref()
         .unwrap()
         .emit::<Ui::Accessibility::Control::Query>(Empty {});
+}
+
+#[when("the hover panel refreshes a new grant and then reads the same trust again")]
+fn inspect_corner_trust(world: &mut Menu) {
+    corner_trust(world, "granted".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+}
+
+#[then(
+    "both hover refreshes read trust without opening setup and only the grant configures the guard"
+)]
+fn hover_trust_without_reconfiguration(world: &mut Menu) {
+    let frame = last(world);
+    assert_eq!(frame.text["hover_corner_value"], "Installed, On");
+    assert!(!frame.flags["setup_visible"] && !frame.flags["open_setup"]);
+    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
+    let entries = world.queue_trace.0.lock().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter_map(|entry| entry.payload::<Power::Corners::Access::Queried>().unwrap())
+            .filter(|result| result.trusted)
+            .count(),
+        2
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some())
+            .count(),
+        1
+    );
 }
 
 #[then(expr = "the corner icon offers {word} without Settings effects or basic assertion work")]
@@ -3785,6 +3835,69 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
     assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
     println!(
         "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
+    );
+}
+
+#[then("the hover panel names the upcoming owner log without creating or journaling its path")]
+fn upcoming_hover_log(world: &mut Menu) {
+    let view = last(world);
+    let path = view
+        .text
+        .get("hover_log_path")
+        .expect("an admitted owner must project its upcoming log path");
+    let owner = world.endpoint.as_ref().unwrap().parent().unwrap();
+    let path = std::path::Path::new(path);
+    let expected_directory = owner
+        .canonicalize()
+        .unwrap()
+        .join("Library/Logs/AI2ScreenWake");
+    assert_eq!(path.parent(), Some(expected_directory.as_path()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        view.text["hover_log_value"],
+        format!("…/AI2ScreenWake/{name}")
+    );
+    assert!(name.ends_with("_ai2sw.log"));
+    assert!(!expected_directory.try_exists().unwrap());
+    assert!(!view.flags["log_visible"]);
+    let journal = std::fs::read(owner.join("actions.journal")).unwrap();
+    let private_path = path.as_os_str().as_encoded_bytes();
+    assert!(
+        !journal
+            .windows(private_path.len())
+            .any(|part| part == private_path)
+    );
+}
+
+#[when("its typed Show Log is emitted")]
+fn actual_show_log(world: &mut Menu) {
+    world.host.as_ref().unwrap().emit(NativeIntent::ShowLog);
+    wait_view(&world.view, |frames| {
+        frames.iter().any(|frame| frame.flags["activate_log"])
+    });
+}
+
+#[then("the viewer and file use that same owner-run destination")]
+fn actual_hover_log_export(world: &mut Menu) {
+    let frames = world.view.0.lock().unwrap();
+    let upcoming = frames
+        .iter()
+        .find(|frame| frame.flags["toggle_enabled"])
+        .unwrap();
+    let viewer = frames
+        .iter()
+        .find(|frame| frame.flags["activate_log"])
+        .unwrap();
+    let path = &upcoming.text["hover_log_path"];
+    assert_eq!(&viewer.text["hover_log_path"], path);
+    assert_eq!(viewer.text["log_text"].lines().next(), Some(path.as_str()));
+    assert_eq!(
+        std::path::Path::new(path).file_name().unwrap().to_str(),
+        Some(viewer.text["log_title"].as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        viewer.text["log_text"]
     );
 }
 

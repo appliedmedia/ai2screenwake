@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Canonical render attributes passed unchanged through the generated native seam.
+/// Canonical render attributes consumed by the generated native seam.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
@@ -111,7 +111,7 @@ pub struct SetupPresentation {
 /// Explicit opt-in setup; no ordinary control requests a permission challenge.
 #[allow(non_snake_case)]
 pub mod Accessibility {
-    /// Corner-icon queries and user preference changes remain Rust-owned.
+    /// Corner trust queries and user preference changes remain Rust-owned.
     pub mod Control {
         macro_rules! action {
             ($name:ident, $payload:ty, $command:expr) => {
@@ -125,6 +125,7 @@ pub mod Accessibility {
             };
         }
         action!(Query, super::super::super::Empty, true);
+        action!(Inspect, super::super::super::Empty, true);
         action!(Activated, super::super::super::Empty, true);
         action!(Changed, super::super::CornerControlPresentation, false);
     }

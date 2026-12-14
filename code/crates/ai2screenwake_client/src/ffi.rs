@@ -7,6 +7,7 @@ use crate::contract::{
 };
 use std::{
     collections::{HashMap, VecDeque},
+    path::Path,
     sync::{
         Arc, Condvar, Mutex,
         atomic::Ordering,
@@ -54,6 +55,8 @@ pub enum NativeIntent {
     OpenSetup,
     /// Refresh actual nonprompting corner authorization when the native menu opens.
     QueryCorners,
+    /// Refresh corner authorization for hover without retrying an unchanged guard.
+    InspectCorners,
     /// Install or toggle the Rust-owned corner preference from observed trust.
     ActivateCorners,
     /// Workspace acceptance for this exact setup-window lifetime.
@@ -77,10 +80,27 @@ pub trait NativeObserver: Send + Sync {
 
 type TerminalDelivery = Arc<(Mutex<Option<Ui::Projection>>, Condvar)>;
 
+struct HoverLogTarget {
+    display: String,
+    path: String,
+}
+
+impl HoverLogTarget {
+    fn from_path(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        let directory = path.parent()?.file_name()?.to_str()?;
+        Some(Self {
+            display: format!("…/{directory}/{name}"),
+            path: path.to_str()?.into(),
+        })
+    }
+}
+
 struct RenderSink {
     observer: Arc<dyn NativeObserver>,
     terminal: Option<TerminalDelivery>,
     setup_activation: Mutex<Option<(CorrelationId, Option<u64>)>>,
+    hover_log: Option<HoverLogTarget>,
 }
 
 impl ObservationSink for RenderSink {
@@ -165,6 +185,15 @@ impl ObservationSink for RenderSink {
                         terminal.1.notify_one();
                         return;
                     }
+                }
+                // This display-only destination is not part of the journaled Render action.
+                if let Some(log) = &self.hover_log {
+                    render
+                        .text
+                        .insert("hover_log_value".into(), log.display.clone());
+                    render
+                        .text
+                        .insert("hover_log_path".into(), log.path.clone());
                 }
                 self.observer.observed(render.text, render.flags);
             }
@@ -399,13 +428,20 @@ impl Presentation {
                 (Some(true), false) => ("Prevent corner sleep: Off", "Installed, Off"),
                 _ => ("Prevent corner sleep: Install", "Not installed"),
             };
+        let setup_enabled = self.status.is_some() && !self.closing;
+        let corner_installed = self.corner_control.trusted == Some(true);
+        let protection_label = "No Sleep:";
+        let corner_label = "Prevent corner sleep:";
+        let version_label = "Version:";
+        let site_label = "Website:";
+        let protection_value = format!("{protection}{separator}{detail}");
         let version = crate::build_info::VERSION;
         let info_url = "https://ai2sw.info";
         let tooltip = format!(
-            "• No Sleep: {protection}{separator}{detail}\n\
-             • Prevent corner sleep: {corner_installation}\n\
-             • Version: {version}\n\
-             • Website: {info_url}"
+            "• {protection_label} {protection_value}\n\
+             • {corner_label} {corner_installation}\n\
+             • {version_label} {version}\n\
+             • {site_label} {info_url}"
         );
         let text = HashMap::from([
             ("title".into(), "AI2ScreenWake".into()),
@@ -452,6 +488,21 @@ impl Presentation {
             ("log_text".into(), self.log.clone().unwrap_or_default()),
             ("error".into(), error),
             ("tooltip".into(), tooltip),
+            ("hover_protection_label".into(), protection_label.into()),
+            ("hover_protection_value".into(), protection_value),
+            ("hover_corner_label".into(), corner_label.into()),
+            (
+                "hover_corner_value".into(),
+                if setup_enabled && !corner_installed {
+                    "Click to install"
+                } else {
+                    corner_installation
+                }
+                .into(),
+            ),
+            ("hover_version_label".into(), version_label.into()),
+            ("hover_log_label".into(), "Log file:".into()),
+            ("hover_site_label".into(), site_label.into()),
         ]);
         Ui::Projection {
             text,
@@ -468,17 +519,11 @@ impl Presentation {
                 ("open_info".into(), false),
                 ("open_setup".into(), false),
                 ("setup_visible".into(), self.setup.visible && !self.closing),
-                (
-                    "setup_enabled".into(),
-                    self.status.is_some() && !self.closing,
-                ),
+                ("setup_enabled".into(), setup_enabled),
                 ("setup_trusted".into(), self.setup.trusted == Some(true)),
                 ("setup_checked".into(), self.setup.trusted.is_some()),
                 ("setup_guard_ready".into(), self.setup.guard_ready),
-                (
-                    "corner_installed".into(),
-                    self.corner_control.trusted == Some(true),
-                ),
+                ("corner_installed".into(), corner_installed),
                 ("corner_on".into(), self.corner_control.enabled),
             ]),
         }
@@ -526,18 +571,20 @@ impl Presentation {
 
 /// Subscribe before any input is emitted; dropping this token unregisters callbacks.
 pub fn observe_menu(bus: &Registry, observer: Arc<dyn NativeObserver>) -> Subscription {
-    observe_menu_deferred(bus, observer, None)
+    observe_menu_deferred(bus, observer, None, None)
 }
 
 fn observe_menu_deferred(
     bus: &Registry,
     observer: Arc<dyn NativeObserver>,
     terminal: Option<TerminalDelivery>,
+    hover_log: Option<HoverLogTarget>,
 ) -> Subscription {
     let subscription = bus.subscribe(Arc::new(RenderSink {
         observer,
         terminal,
         setup_activation: Mutex::new(None),
+        hover_log,
     }));
     let presentation = Arc::new(Mutex::new(Presentation::default()));
     let platform = presentation.clone();
@@ -852,6 +899,7 @@ struct Resources {
     server: Option<crate::ipc::OwnerServer>,
     monitor: ai2screenwake_native::lifecycle::LifecycleMonitor,
     _native: Arc<ai2screenwake_native::power::MacPower>,
+    hover_log: Option<HoverLogTarget>,
 }
 
 fn start_resources(
@@ -873,6 +921,7 @@ fn start_resources(
             Arc::new(MacPower::new()),
         ),
     };
+    let hover_log = readable.as_deref().ok().and_then(HoverLogTarget::from_path);
     // Install interruption observation before exposing any IPC control.
     let mut monitor = LifecycleMonitor::start(native.clone())?;
     let server =
@@ -889,6 +938,7 @@ fn start_resources(
         server: Some(server),
         monitor,
         _native: native,
+        hover_log,
     })
 }
 
@@ -1002,9 +1052,14 @@ fn run_host(
     if resources.is_some() {
         bus.observe(Arc::new(DisposalWitness(disposal_sender)));
     }
-    let _observation = resources
-        .as_ref()
-        .map(|_| observe_menu_deferred(&bus, observer.clone(), Some(terminal.clone())));
+    let _observation = resources.as_mut().map(|owner| {
+        observe_menu_deferred(
+            &bus,
+            observer.clone(),
+            Some(terminal.clone()),
+            owner.hover_log.take(),
+        )
+    });
     if let Some(error) = startup_error {
         bus.emit::<Error::Dispatch::Validation::Occurred>(error);
     } else {
@@ -1075,6 +1130,9 @@ fn run_host(
                 }
                 NativeIntent::QueryCorners => {
                     bus.emit::<Ui::Accessibility::Control::Query>(Empty {})
+                }
+                NativeIntent::InspectCorners => {
+                    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {})
                 }
                 NativeIntent::ActivateCorners => {
                     bus.emit::<Ui::Accessibility::Control::Activated>(Empty {})

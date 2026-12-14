@@ -15,6 +15,35 @@ Feature: Generated native menu follows observed owner state
       | Error         | the owner observes unresolved protection      | unknown | enabled    | Error. Protection could not be confirmed. Try again. | Not installed  |
       | Error preview | the large TV is activated from confirmed Off  | granted | disabled   | Off (Error preview, no real fault)                   | Installed, Off |
 
+  @hover_links
+  Scenario Outline: The hover panel uses current corner trust without changing status help
+    Given the native menu observes an in-memory owner
+    When the owner observes confirmed Off
+    And corner trust is <trust> and the preference is <preference>
+    Then the hover panel projects "<corner>" and leaves Show Log available without a filename
+    And the hover tooltip lists "Off" and "<help>" with the version and website
+
+    Examples:
+      | trust   | preference | corner           | help           |
+      | denied  | enabled    | Click to install | Not installed  |
+      | granted | enabled    | Installed, On    | Installed, On  |
+      | granted | disabled   | Installed, Off   | Installed, Off |
+
+  @hover_links
+  Scenario: Hover reads a grant without retrying unchanged corner configuration
+    Given a controlled Accessibility setup owner that is Off
+    When the hover panel refreshes a new grant and then reads the same trust again
+    Then both hover refreshes read trust without opening setup and only the grant configures the guard
+
+  @hover_links @real_host
+  Scenario: The hover panel names the owner log before the first export
+    Given an actual generated native host is observed
+    Then the hover panel names the upcoming owner log without creating or journaling its path
+    When its typed Show Log is emitted
+    Then the viewer and file use that same owner-run destination
+    When its typed Quit is emitted
+    Then confirmed Off precedes terminal rendering and the private endpoint is removed
+
   @polish_loss
   Scenario: A Configure replacement loss before its cached success remains the current fault
     Given a recorded corner installation with controlled Configure completions

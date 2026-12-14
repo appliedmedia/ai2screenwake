@@ -26,7 +26,8 @@
 * [x] U18: [Deploy the new build to m3, m4, and m5](<#u18-fleet-deployment>). The coordinator restarted each app and restored No Sleep with AndrewC's approval.
 * [x] U19: [PR #17](<https://github.com/appliedmedia/ai2screenwake/pull/17>) merged at `86764f8`. Escape closes Show Log and setup through their existing Close actions. The dropdown keeps its existing Escape behavior.
 * [ ] U20: Bring the Stop sleep corners drag window forward once at the normal window level, without activating ScreenWake over System Settings. See [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>) and TRD 2.8.
-* [ ] U21: Show the four Rust bullets beneath the menu-bar TV on hover. See [INT-0028](<#2026-12-14-int-0028-show-the-menu-bar-hover-popup>) and TRD 2.9. Physical verification on m5 is pending.
+* [x] U21: PR #19 merged at `ede0280`. AndrewC confirmed on 2026-12-14 that the popup appeared on m5. See [INT-0028](<#2026-12-14-int-0028-show-the-menu-bar-hover-popup>).
+* [ ] U22: Keep the hover popup open across the gap and add links for install, the owner-run log, and the website. Refresh corner trust once on show. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>) and TRD 2.9 and 2.10.
 
 ### U16 delivery
 
@@ -171,17 +172,24 @@ The coordinator observed m4 holding both idle assertions continuously for 42:01:
 
 The installed app is ad-hoc signed with its cdhash as the designated requirement. Its Accessibility grant does not carry across rebuilds. Corner protection was off on m4 until AndrewC re-added AI2ScreenWake on 2026-12-11. The coordinator then observed the enabled modifying mouse-moved event tap. On the same date, m3 and m5 were both in No Sleep with the same top-right corner and had no AI2ScreenWake event tap. These observations do not change G1 acceptance.
 
+### 2026-12-14 INT-0029: Refresh corner trust on hover
+
+* Mistake: The dropdown requested fresh Accessibility trust but the hover popup could still say `Not installed` after the operator added the app to System Settings.
+* Correction: Refresh trust once for each newly shown popup. Do not retry the guard for unchanged trust or open setup without a click.
+* Corrective actions:
+  * `[_]` Land U22 with native link routing and an unchanged-trust regression. Verify the installed popup on m5 separately from the invisible AppKit fixture.
+
 ### 2026-12-14 INT-0028: Show the menu-bar hover popup
 
 * Mistake: The menu-bar TV used AppKit's built-in status item tooltip. The [earlier physical test](<#tooltip-observation>) saw no popup on m5 with macOS 27.0.1 for ScreenWake or a plain status item.
 * Correction: Show the same four Rust bullets when the pointer rests over the TV.
-* Current m5 baseline: macOS 27.0.1, `v2026.12.14 (3)`, build `1797276311350-41376` at `fd563110c1c27af39dcbfc5c9aeda984f8538099`. PID `42819` exposed all four Accessibility help lines. The last passive watch did not observe a physical hover. A separate AppKit probe found a visible status host and a button frame of `(1216, 1135.5, 22.5, 29)` without activating an app.
+* Earlier m5 baseline: macOS 27.0.1, `v2026.12.14 (3)`, build `1797276311350-41376` at `fd563110c1c27af39dcbfc5c9aeda984f8538099`. PID `42819` exposed all four Accessibility help lines. The last passive watch did not observe a physical hover. A separate AppKit probe found a visible status host and a button frame of `(1216, 1135.5, 22.5, 29)` without activating an app.
 * Corrective actions:
-  * `[_]` Land the non-key popup in `Ui:Menu:Presentation:Render`. Keep the projection, Accessibility help and dropdown tooltips unchanged.
-  * `[_]` Land `StatusHoverPopup` and verify the installed fix with a physical hover on m5. The fixture test is not physical proof.
+  * `[x]` PR #19 landed the non-key popup in `Ui:Menu:Presentation:Render` and kept Accessibility help and dropdown tooltips unchanged.
+  * `[x]` PR #19 landed `StatusHoverPopup`. AndrewC confirmed that the installed popup appeared on m5.
 * Red on `fd56311`: The Swift harness compiled in 5.41 seconds. `ScreenWakeContracts <absolute-assets-path> --status-hover-only` exited 1 in 1.57 seconds because no AppKit popup appeared after the fixture dwell.
 * Source green: The harness compiled in 5.62 seconds. The same selector exited 0 in 1.77 seconds. It verified a 210 x 66 point panel below the fixture button. The existing AppKit routes and the new case passed together in 2.65 seconds. Optimized production Swift compiled without launching the app. Rust 1.98.0 passed all five `@tooltip_bullets` scenarios and 20 steps.
-* The [sole triad correction](<#u21-triad-and-sole-correction>) covers idle sampling and pending Quit. Physical hover of the installed fix remains open.
+* The [sole triad correction](<#u21-triad-and-sole-correction>) covers idle sampling and pending Quit.
 
 ### 2026-12-14 INT-0027: Bring the drag window forward
 
@@ -808,7 +816,8 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 2.6. Use standard AppKit key handling during a status-item press per [AndrewC's 2026-12-13 decisions](<#autodecisions>). Do not preserve queued keys or use a key to cancel the press. Keep keyboard and Accessibility activation.
   * 2.7. Escape closes the dropdown, Show Log, and setup. Show Log and setup use the same delegate path as their Close buttons. Keep the existing typed close intents and let the Rust render hide the windows.
   * 2.8. An explicit, admitted setup open orders the drag window to the front once at the normal window level. Keep the System Settings request and panel alignment. System Settings can come to the front if the windows overlap. Do not activate ScreenWake. Check for cancellation after the request and layout, before ordering. Updates can re-anchor the open window but cannot raise or reopen it. Cancelled or retired sessions cannot raise or reopen it.
-  * 2.9. Replace the menu-bar TV's built-in tooltip with a read-only popup. After a hover dwell, show the four Rust bullets below the button and inside its display. The popup cannot take focus or receive clicks. Hide it on pointer leave, press, dropdown open, or shutdown. Keep the existing Accessibility help and dropdown and setup tooltips.
+  * 2.9. After the same hover dwell, show the popup below the TV and inside its display. Do not take focus or activate the app. Keep the popup open over the TV, across the gap, and inside the panel, including during link presses. Dismiss it outside those areas, on TV press, before dispatching a link action, when the dropdown opens, or on Quit. Keep the existing Accessibility help and dropdown and setup tooltips.
+  * 2.10. U22 uses Rust-projected labels and values. Refresh available corner trust once per showing, without a prompt or an unchanged guard retry. Only the uninstalled corner row offers explicit setup. The log link shows the tail of the upcoming owner-run destination before Website and exposes the full path in help. If the destination is unavailable, the link says `Show Log...`. Following it uses the existing read-only viewer and snapshot request. Do not journal or forward the upcoming path.
 * 3. Environment
   * 3.1. Existing integration source: root Cargo workspace, exactly three runtime crates at `code/crates/ai2screenwake_{backend,client,native}/`, tooling-only `code/xtask/`, and generated-host/AppKit sources under `code/macos/ScreenWake/`. Intended first target is macOS 13+ arm64; actual tested host is macOS 27.0.1 arm64, not a backward-runtime witness. Optional MCP requires Rust >=1.88; recorded validation used 1.97.1, without changing the default workspace baseline. Historical source `5067dd1` produced signed eleven-artifact `target/screenwake/ScreenWake.app` in the bundle root and passed the nineteen safe actual-app stages recorded below. This does not prove physical menu/log/full G1/G2 acceptance, macOS 13 runtime, installation or release; older source-5cc/227 receipts remain historical.
   * 3.2. Documentation/license PR #1 merged at `c6581b4`, supplying the README explainer and exact pinned root `LICENSE.txt`. Code Transparency v1 is source-available, not open source or a permissive grant; viewing, study, audit, contributions, reuse, derivatives, redistribution, and commercial use remain governed by that license and any separately required permission. Do not borrow unverified zero-network/zero-telemetry claims.
@@ -990,7 +999,7 @@ The corrected fixture observed one idle sample in 320 ms. It drove the same time
 
 The coordinator's m5 witness on `b834c09` used the canonical build inputs and a real AppKit status item. The fixture pointer used the actual status anchor without moving the hardware pointer or taking focus. WindowServer showed a 210 x 66 point panel at layer 101. Capture and OCR read No Sleep, Prevent corner sleep, Version and Website. The panel dismissed on exit. This is visible-window evidence, not a physical hover of the installed app.
 
-Final validation is the release build, prepare, sanity and the same-build `--status-hover-only` check on clean committed HEAD. Count `swift-contract-prepare` and the focused run in the affected-sanity time. Do not repeat the full check or the triad. Keep U21 and INT-0028 open through physical verification on m5.
+U21 required the release build, prepare, sanity and the same-build `--status-hover-only` check on clean committed HEAD. `swift-contract-prepare` and the focused run count toward affected sanity. PR #19 merged at `ede0280`. AndrewC confirmed the popup appeared on m5.
 
 ### U20 triad and sole correction
 
@@ -1524,6 +1533,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 ## Operator next actions
 
+* U22 source checks and physical acceptance are separate. The coordinator owns integration and the installed m5 witness.
 * [U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) completed the full check and [triad](<#u20-triad-and-sole-correction>). The sole correction runs the final build and affected checks. The coordinator owns the PR, optional CodeRabbit review and merge readback. Keep U20 and INT-0027 open until that readback.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
