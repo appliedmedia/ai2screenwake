@@ -343,6 +343,19 @@ fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
     );
 }
 
+#[then(expr = "the hover panel projects {string} and leaves Show Log available without a filename")]
+fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
+    let view = last(world);
+    assert_eq!(
+        view.text.get("hover_corner_value").map(String::as_str),
+        Some(corner.as_str())
+    );
+    assert_eq!(view.text["hover_protection_value"], "Off");
+    assert_eq!(view.text["show_log"], "Show Log...");
+    assert!(!view.text.contains_key("hover_log_path"));
+    assert!(!view.flags["log_visible"]);
+}
+
 #[given("a private menu with a denied optional corner acquisition")]
 fn optional_permission_menu(world: &mut Menu) {
     inactive_menu(world, "Unconfigured".into());
@@ -988,6 +1001,285 @@ fn query_corner_control(world: &mut Menu) {
         .emit::<Ui::Accessibility::Control::Query>(Empty {});
 }
 
+#[when("the hover panel refreshes a new grant and then reads the same trust again")]
+fn inspect_corner_trust(world: &mut Menu) {
+    corner_trust(world, "granted".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+}
+
+#[then(
+    "both hover refreshes read trust without opening setup and only the grant configures the guard"
+)]
+fn hover_trust_without_reconfiguration(world: &mut Menu) {
+    let frame = last(world);
+    assert_eq!(frame.text["hover_corner_value"], "Installed, On");
+    assert!(!frame.flags["setup_visible"] && !frame.flags["open_setup"]);
+    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
+    let entries = world.queue_trace.0.lock().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter_map(|entry| entry.payload::<Power::Corners::Access::Queried>().unwrap())
+            .filter(|result| result.trusted)
+            .count(),
+        2
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some())
+            .count(),
+        1
+    );
+}
+
+struct OverlappingCornerRefresh {
+    bus: Registry,
+    queue_menu: bool,
+    queued: AtomicBool,
+}
+
+impl ObservationSink for OverlappingCornerRefresh {
+    fn observed(&self, envelope: KvEnvelope) {
+        if envelope
+            .payload::<Power::Corners::Access::Query>()
+            .unwrap()
+            .is_some()
+            && !self.queued.swap(true, Ordering::SeqCst)
+        {
+            if self.queue_menu {
+                self.bus.emit::<Ui::Accessibility::Control::Query>(Empty {});
+            } else {
+                self.bus
+                    .emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+            }
+        }
+    }
+}
+
+#[when(
+    regex = r"^a (menu|hover) refresh queues a (menu|hover) refresh before its corner trust result$"
+)]
+fn overlap_corner_queries(world: &mut Menu, first: String, second: String) {
+    query_corner_control(world);
+    assert!(last(world).flags["corner_installed"]);
+    world.queue_trace.0.lock().unwrap().clear();
+    let bus = world.bus.as_ref().unwrap();
+    let subscription = bus.subscribe(Arc::new(OverlappingCornerRefresh {
+        bus: bus.clone(),
+        queue_menu: second == "menu",
+        queued: AtomicBool::new(false),
+    }));
+    if first == "menu" {
+        bus.emit::<Ui::Accessibility::Control::Query>(Empty {});
+    } else {
+        bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    }
+    drop(subscription);
+}
+
+#[then(
+    expr = "only the menu refresh configures unchanged trust and the native read count is {int}"
+)]
+fn menu_corner_query_wins(world: &mut Menu, reads: usize) {
+    let entries = world.queue_trace.0.lock().unwrap();
+    let menu = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Query>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    let hover = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Inspect>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    let results: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry
+                .payload::<Power::Corners::Access::Queried>()
+                .unwrap()
+                .is_some()
+        })
+        .collect();
+    let first_result = results
+        .first()
+        .expect("a native corner result must arrive")
+        .0;
+    assert!(
+        menu.max(hover) < first_result,
+        "both intents must precede the first native result"
+    );
+    let menu = entries[menu].correlation().unwrap();
+    assert_ne!(menu, entries[hover].correlation().unwrap());
+    let configurations: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some()
+        })
+        .map(|entry| entry.correlation().unwrap())
+        .collect();
+    assert_eq!(
+        configurations.as_slice(),
+        std::slice::from_ref(&menu),
+        "only the explicit menu query should configure"
+    );
+    assert_eq!(results.len(), reads);
+    assert!(
+        entries.iter().any(|entry| {
+            entry.correlation().unwrap() == menu
+                && entry
+                    .payload::<Ui::Menu::Presentation::Render>()
+                    .unwrap()
+                    .is_some_and(|view| view.text["hover_corner_value"] == "Installed, On")
+        }),
+        "the menu result must still update the hover projection"
+    );
+}
+
+#[when("the queued hover Install arrives after a fresh grant")]
+fn queued_hover_install_after_grant(world: &mut Menu) {
+    let queued = world
+        .bus
+        .as_ref()
+        .unwrap()
+        .prepare::<Ui::Accessibility::Setup::Activated>(Empty {})
+        .unwrap();
+    corner_trust(world, "granted".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    assert!(last(world).flags["corner_installed"]);
+    bus.emit_prepared(queued);
+}
+
+#[then("the stale Install is logged without opening setup or changing the preference")]
+fn stale_hover_install_is_rejected(world: &mut Menu) {
+    let entries = world.queue_trace.0.lock().unwrap();
+    let grant = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Control::Changed>()
+                .unwrap()
+                .is_some_and(|control| control.trusted == Some(true))
+        })
+        .unwrap();
+    let install = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Setup::Activated>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    assert!(
+        grant < install,
+        "the owner must already have observed the grant"
+    );
+    let frames = world.view.0.lock().unwrap();
+    assert!(
+        frames.iter().all(|frame| {
+            !frame.flags["open_setup"] && !frame.flags["setup_visible"] && frame.flags["corner_on"]
+        }),
+        "the queued Install must not open settings or toggle the corner preference"
+    );
+    let correlation = entries[install].correlation().unwrap();
+    assert!(entries[install + 1..].iter().any(|entry| {
+        entry.correlation().unwrap() == correlation
+            && entry
+                .payload::<Error::Native::Corners::Occurred>()
+                .unwrap()
+                .is_some_and(|fault| fault.fault_code == "accessibility_setup_already_trusted")
+    }));
+}
+
+#[when("a new hover Install arrives after trust is revoked")]
+fn hover_install_after_revocation(world: &mut Menu) {
+    corner_trust(world, "denied".into());
+    let bus = world.bus.as_ref().unwrap();
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
+}
+
+#[then("exactly one native setup effect opens for the eligible retry")]
+fn eligible_hover_install_opens(world: &mut Menu) {
+    let frames = world.view.0.lock().unwrap();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame.flags["open_setup"])
+            .count(),
+        1,
+        "the rejected request must not hold the next setup delivery"
+    );
+    assert!(frames.last().unwrap().flags["setup_visible"]);
+}
+
+#[when("the hover panel refreshes denied corner trust")]
+fn inspect_denied_corner_trust(world: &mut Menu) {
+    world
+        .bus
+        .as_ref()
+        .unwrap()
+        .emit::<Ui::Accessibility::Control::Inspect>(Empty {});
+}
+
+fn corner_configure_count(world: &Menu) -> usize {
+    world
+        .queue_trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Configure>()
+                .unwrap()
+                .is_some()
+        })
+        .count()
+}
+
+#[then("hover shows the denial without retrying the guard")]
+fn inspect_denial_does_not_retry(world: &mut Menu) {
+    let frame = last(world);
+    assert_eq!(frame.text["status"], "Mode: No Sleep");
+    assert_eq!(frame.text["hover_corner_value"], "Click to install");
+    assert!(
+        world.queue_trace.0.lock().unwrap().iter().any(|entry| {
+            entry
+                .payload::<Power::Corners::Guard::Lost>()
+                .unwrap()
+                .is_some_and(|loss| loss.fault.fault_code == "corner_accessibility_required")
+        }),
+        "basic On must already have encountered the denied optional guard"
+    );
+    assert_eq!(corner_configure_count(world), 0);
+}
+
+#[then("the ordinary menu still configures the guard once")]
+fn ordinary_denied_menu_configures(world: &mut Menu) {
+    assert_eq!(corner_configure_count(world), 1);
+}
+
 #[then(expr = "the corner icon offers {word} without Settings effects or basic assertion work")]
 fn corner_control_state(world: &mut Menu, state: String) {
     let frame = last(world);
@@ -1631,6 +1923,12 @@ fn granted_setup(world: &mut Menu) {
     bus.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession {
         session: world.setup_session,
     });
+    world
+        .setup_power
+        .corners
+        .trusted
+        .store(false, Ordering::SeqCst);
+    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
     bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
     let reopened = last(world).text["setup_session"].parse::<u64>().unwrap();
     assert!(reopened > world.setup_session);
@@ -3785,6 +4083,69 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
     assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
     println!(
         "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
+    );
+}
+
+#[then("the hover panel names the upcoming owner log without creating or journaling its path")]
+fn upcoming_hover_log(world: &mut Menu) {
+    let view = last(world);
+    let path = view
+        .text
+        .get("hover_log_path")
+        .expect("an admitted owner must project its upcoming log path");
+    let owner = world.endpoint.as_ref().unwrap().parent().unwrap();
+    let path = std::path::Path::new(path);
+    let expected_directory = owner
+        .canonicalize()
+        .unwrap()
+        .join("Library/Logs/AI2ScreenWake");
+    assert_eq!(path.parent(), Some(expected_directory.as_path()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        view.text["hover_log_value"],
+        format!("…/AI2ScreenWake/{name}")
+    );
+    assert!(name.ends_with("_ai2sw.log"));
+    assert!(!expected_directory.try_exists().unwrap());
+    assert!(!view.flags["log_visible"]);
+    let journal = std::fs::read(owner.join("actions.journal")).unwrap();
+    let private_path = path.as_os_str().as_encoded_bytes();
+    assert!(
+        !journal
+            .windows(private_path.len())
+            .any(|part| part == private_path)
+    );
+}
+
+#[when("its typed Show Log is emitted")]
+fn actual_show_log(world: &mut Menu) {
+    world.host.as_ref().unwrap().emit(NativeIntent::ShowLog);
+    wait_view(&world.view, |frames| {
+        frames.iter().any(|frame| frame.flags["activate_log"])
+    });
+}
+
+#[then("the viewer and file use that same owner-run destination")]
+fn actual_hover_log_export(world: &mut Menu) {
+    let frames = world.view.0.lock().unwrap();
+    let upcoming = frames
+        .iter()
+        .find(|frame| frame.flags["toggle_enabled"])
+        .unwrap();
+    let viewer = frames
+        .iter()
+        .find(|frame| frame.flags["activate_log"])
+        .unwrap();
+    let path = &upcoming.text["hover_log_path"];
+    assert_eq!(&viewer.text["hover_log_path"], path);
+    assert_eq!(viewer.text["log_text"].lines().next(), Some(path.as_str()));
+    assert_eq!(
+        std::path::Path::new(path).file_name().unwrap().to_str(),
+        Some(viewer.text["log_title"].as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        viewer.text["log_text"]
     );
 }
 

@@ -167,20 +167,82 @@ private final class StatusPointerCell: NSButtonCell {
 }
 
 @MainActor
+private final class StatusHoverLink: NSButton {
+    let intent: NativeIntent
+    private var pressed = false
+
+    init(_ intent: NativeIntent) {
+        self.intent = intent
+        super.init(frame: .zero)
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        setAccessibilityRole(.link)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // Keep polling through a press without entering a nested tracking loop in the non-key panel.
+        pressed = isEnabled && contains(event)
+        highlight(pressed)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        highlight(pressed && isEnabled && contains(event))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let follow = pressed && isEnabled && contains(event)
+        cancelMousePress()
+        if follow { _ = sendAction(action, to: target) }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, !isHiddenOrHasHiddenAncestor, window?.isVisible == true else { return false }
+        return sendAction(action, to: target)
+    }
+
+    func cancelMousePress() {
+        pressed = false
+        highlight(false)
+    }
+
+    private func contains(_ event: NSEvent) -> Bool {
+        bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+}
+
+private struct StatusHoverRow: Equatable {
+    let label: String
+    let value: String
+    var intent: NativeIntent? = nil
+    var path: String? = nil
+}
+
+@MainActor
 private final class StatusHoverPanel: NSPanel {
-    private let label = NSTextField(wrappingLabelWithString: "")
+    private static let inset = NSSize(width: 8, height: 5)
+    private let captions: [NSTextField]
+    private let links = [StatusHoverLink(.openSetup), StatusHoverLink(.showLog), StatusHoverLink(.openInfo)]
+    private let activate: (NativeIntent) -> Void
+    private var rows: [StatusHoverRow] = []
+    private var layoutWidth: CGFloat = 0
+    private var layoutSize: NSSize = .zero
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init() {
+    init(rowCount: Int, activate: @escaping (NativeIntent) -> Void) {
+        self.activate = activate
+        captions = (0..<rowCount).map { _ in NSTextField(wrappingLabelWithString: "") }
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: true)
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
-        ignoresMouseEvents = true
         hidesOnDeactivate = false
         animationBehavior = .none
         level = .popUpMenu
@@ -191,34 +253,104 @@ private final class StatusHoverPanel: NSPanel {
         background.wantsLayer = true
         background.layer?.cornerRadius = 6
         background.layer?.masksToBounds = true
-        label.font = .toolTipsFont(ofSize: 0)
-        label.isEditable = false
-        label.isSelectable = false
-        background.addSubview(label)
+        for caption in captions {
+            caption.font = .toolTipsFont(ofSize: 0)
+            caption.isEditable = false
+            caption.isSelectable = false
+            background.addSubview(caption)
+        }
+        for link in links {
+            link.target = self
+            link.action = #selector(follow(_:))
+            background.addSubview(link)
+        }
         contentView = background
     }
 
-    func place(text: String, below buttonFrame: NSRect, in visibleFrame: NSRect) -> Bool {
-        let inset = NSSize(width: 8, height: 5)
+    @objc private func follow(_ link: StatusHoverLink) {
+        if isVisible && !link.isHidden && link.isEnabled { activate(link.intent) }
+    }
+
+    func dismiss() {
+        for link in links { link.cancelMousePress() }
+        orderOut(nil)
+    }
+
+    func contains(_ point: NSPoint, below buttonFrame: NSRect) -> Bool {
+        let left = min(buttonFrame.minX, frame.minX)
+        let right = max(buttonFrame.maxX, frame.maxX)
+        let gap = NSRect(x: left, y: frame.maxY, width: right - left,
+                         height: max(0, buttonFrame.minY - frame.maxY))
+        return buttonFrame.contains(point) || gap.contains(point) || frame.contains(point)
+    }
+
+    func place(rows: [StatusHoverRow], below buttonFrame: NSRect, in visibleFrame: NSRect) -> Bool {
+        let inset = Self.inset
         let maxWidth = min(320, visibleFrame.width - 2 * inset.width)
         guard maxWidth > 4 else { return false }
-        if label.stringValue != text || label.preferredMaxLayoutWidth != maxWidth {
-            label.stringValue = text
-            label.preferredMaxLayoutWidth = maxWidth
-            let size = label.attributedStringValue.boundingRect(
-                with: NSSize(width: maxWidth - 4, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]
-            ).integral.size
-            label.frame = NSRect(x: inset.width, y: inset.height, width: size.width + 4, height: size.height + 4)
+        if self.rows != rows || layoutWidth != maxWidth {
+            self.rows = rows
+            layoutWidth = maxWidth
+            layoutSize = layOutRows(maxWidth: maxWidth)
         }
-        let width = label.frame.width + 2 * inset.width
-        let height = label.frame.height + 2 * inset.height
+        let width = layoutSize.width
+        let height = layoutSize.height
         let top = min(buttonFrame.minY - 4, visibleFrame.maxY)
         guard top - height >= visibleFrame.minY else { return false }
         let x = min(max(buttonFrame.midX - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
         let placement = NSRect(x: x, y: top - height, width: width, height: height)
         if frame != placement { setFrame(placement, display: false) }
         return true
+    }
+
+    private func layOutRows(maxWidth: CGFloat) -> NSSize {
+        let inset = Self.inset
+        let font = NSFont.toolTipsFont(ofSize: 0)
+        for link in links {
+            let present = rows.contains { $0.intent == link.intent }
+            if !present { link.cancelMousePress() }
+            link.isHidden = !present
+            link.isEnabled = present
+        }
+        let measured = zip(rows, captions).map { row, caption in
+            let link = links.first { $0.intent == row.intent }
+            caption.stringValue = link == nil ? "• \(row.label) \(row.value)" : "• \(row.label)"
+            if let link {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = link.intent == .showLog ? .right : .left
+                paragraph.lineBreakMode = link.intent == .showLog ? .byTruncatingHead : .byTruncatingTail
+                link.alignment = paragraph.alignment
+                link.cell?.lineBreakMode = paragraph.lineBreakMode
+                link.attributedTitle = NSAttributedString(string: row.value, attributes: [
+                    .font: font, .foregroundColor: NSColor.linkColor,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue, .paragraphStyle: paragraph
+                ])
+                link.setAccessibilityLabel("\(row.label) \(row.value)")
+                link.setAccessibilityHelp(row.path)
+                link.toolTip = row.path
+            }
+            return (caption: caption, captionWidth: ceil(caption.attributedStringValue.size().width) + 4,
+                    link: link, linkWidth: link.map { ceil($0.attributedTitle.size().width) + 4 } ?? 0)
+        }
+        let width = min(maxWidth, measured.map { $0.captionWidth + $0.linkWidth }.max() ?? 0)
+        var y = inset.height
+        for row in measured.reversed() {
+            let captionWidth = row.link == nil ? width : min(width, row.captionWidth)
+            let size = row.caption.attributedStringValue.boundingRect(
+                with: NSSize(width: max(1, captionWidth - 4), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            ).integral.size
+            let height = size.height + 3
+            row.caption.preferredMaxLayoutWidth = captionWidth
+            row.caption.frame = NSRect(x: inset.width, y: y, width: captionWidth, height: height)
+            if let link = row.link {
+                let linkWidth = min(row.linkWidth, width - captionWidth)
+                let x = link.intent == .showLog ? width - linkWidth : captionWidth
+                link.frame = NSRect(x: inset.width + x, y: y, width: linkWidth, height: height)
+            }
+            y += height
+        }
+        return NSSize(width: width + 2 * inset.width, height: y + inset.height)
     }
 }
 
@@ -268,6 +400,8 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var hoverTimer: Timer?
     private var hoverStarted: TimeInterval?
     private var hoverPanel: StatusHoverPanel?
+    private var hoverRows: [StatusHoverRow] = []
+    private var canInspectCorners = false
     private var hoverQuit: HoverQuit?
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
@@ -437,7 +571,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         button.isEnabled = false
         // Forwarded status-window events need not be NSApplication.currentEvent.
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp]
+            matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .otherMouseDown]
         ) { [weak self] event in
             let forward = MainActor.assumeIsolated {
                 guard let self else { return true }
@@ -480,7 +614,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func hideStatusHover() {
         hoverStarted = nil
-        if let hoverPanel, hoverPanel.isVisible { hoverPanel.orderOut(nil) }
+        if let hoverPanel, hoverPanel.isVisible { hoverPanel.dismiss() }
         if hoverTimer != nil { setHoverCadence(Self.idleHoverPollInterval) }
     }
 
@@ -492,24 +626,39 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         }
         let point = mouseLocation()
         let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-        guard frame.contains(point), pressedMouseButtons() == 0 else {
+        if let panel = hoverPanel, panel.isVisible {
+            let otherPressOnTV = frame.contains(point) && (pressedMouseButtons() & ~0b11) != 0
+            guard panel.contains(point, below: frame), !otherPressOnTV else {
+                hideStatusHover()
+                return
+            }
+        } else {
+            guard frame.contains(point), pressedMouseButtons() == 0 else {
+                hideStatusHover()
+                return
+            }
+            let now = uptime()
+            let started = hoverStarted ?? now
+            hoverStarted = started
+            setHoverCadence(Self.hoverPollInterval)
+            guard now - started >= Self.hoverDelay else { return }
+        }
+        let anchor = NSPoint(x: frame.midX, y: frame.midY)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) else {
             hideStatusHover()
             return
         }
-        let now = uptime()
-        let started = hoverStarted ?? now
-        hoverStarted = started
-        setHoverCadence(Self.hoverPollInterval)
-        guard now - started >= Self.hoverDelay else { return }
-        guard let tooltip = button.accessibilityHelp(), !tooltip.isEmpty,
-              let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else {
-            hideStatusHover()
-            return
+        let panel = hoverPanel ?? StatusHoverPanel(rowCount: hoverRows.count) { [weak self] intent in
+            guard let self else { return }
+            self.hideStatusHover()
+            self.emit(intent)
         }
-        let panel = hoverPanel ?? StatusHoverPanel()
         hoverPanel = panel
-        if panel.place(text: tooltip, below: frame, in: screen.visibleFrame) {
-            if !panel.isVisible { orderStatusHover(panel) }
+        if panel.place(rows: hoverRows, below: frame, in: screen.visibleFrame) {
+            if !panel.isVisible {
+                orderStatusHover(panel)
+                if panel.isVisible && canInspectCorners { emit(.inspectCorners) }
+            }
         } else {
             hideStatusHover()
         }
@@ -640,6 +789,9 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         case .rightMouseUp:
             if inside { openMenu() }
             return nil
+        case .otherMouseDown:
+            if inside { hideStatusHover() }
+            return event
         default:
             return event
         }
@@ -703,15 +855,33 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         infoItem.setAccessibilityHelp(infoHelp)
         infoItem.toolTip = infoHelp
         guard let cornerHelp = text["corner_help"],
+              let protectionLabel = text["hover_protection_label"], let protection = text["hover_protection_value"],
+              let cornerLabel = text["hover_corner_label"], let corners = text["hover_corner_value"],
+              let versionLabel = text["hover_version_label"], let logLabel = text["hover_log_label"],
+              let siteLabel = text["hover_site_label"],
               let installed = flags["corner_installed"], let enabled = flags["corner_on"] else {
             emit(.rendererFailed)
             return
         }
+        guard let site = text["info_url"] else {
+            emit(flags["open_info"] == true ? .infoFailed : .rendererFailed)
+            return
+        }
+        canInspectCorners = flags["setup_enabled"] == true
+        hoverRows = [
+            StatusHoverRow(label: protectionLabel, value: protection),
+            StatusHoverRow(label: cornerLabel, value: corners,
+                           intent: !installed && canInspectCorners ? .openSetup : nil),
+            StatusHoverRow(label: versionLabel, value: version),
+            StatusHoverRow(label: logLabel, value: text["hover_log_value"] ?? showLog,
+                           intent: .showLog, path: text["hover_log_path"]),
+            StatusHoverRow(label: siteLabel, value: site, intent: .openInfo)
+        ]
         cornerItem.setAccessibilityLabel(cornerHelp)
         cornerItem.setAccessibilityHelp(cornerHelp)
         cornerItem.toolTip = cornerHelp
         cornerItem.contentTintColor = installed ? (enabled ? .systemGreen : .secondaryLabelColor) : .systemBlue
-        cornerItem.isEnabled = flags["setup_enabled"] == true
+        cornerItem.isEnabled = canInspectCorners
         showLogItem.title = showLog
         showLogItem.isEnabled = true
         quitItem.title = quit
@@ -763,8 +933,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             })
         ])
         if flags["open_info"] == true {
-            guard let target = text["info_url"], target == "https://ai2sw.info",
-                  let url = URL(string: target) else {
+            guard site == "https://ai2sw.info", let url = URL(string: site) else {
                 emit(.infoFailed)
                 return
             }

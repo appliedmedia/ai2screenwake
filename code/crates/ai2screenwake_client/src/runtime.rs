@@ -30,6 +30,11 @@ struct PendingCornerConfiguration {
     loss: Option<CornerLoss>,
 }
 
+struct CornerQuery {
+    correlation: CorrelationId,
+    reconfigure_unchanged: bool,
+}
+
 struct Owner {
     session: EntityId,
     generation: u64,
@@ -54,7 +59,7 @@ struct Owner {
     veto_loss: Option<IdleVetoFailure>,
     setup: crate::accessibility::Setup,
     corner_control: Ui::CornerControlPresentation,
-    corner_query: Option<CorrelationId>,
+    corner_query: Option<CornerQuery>,
     corner_configuration: Option<PendingCornerConfiguration>,
 }
 
@@ -109,7 +114,7 @@ impl Owner {
         }
     }
 
-    fn query_corners(&mut self, events: &Emitter) {
+    fn query_corners(&mut self, reconfigure_unchanged: bool, events: &Emitter) {
         if self.closing {
             events.error::<Error::Native::Corners::Occurred>(Fault::new(
                 "corner_control_closing",
@@ -118,7 +123,19 @@ impl Owner {
             ));
             return;
         }
-        self.corner_query = Some(events.correlation());
+        // The pending menu result also updates hover without losing the explicit retry.
+        if !reconfigure_unchanged
+            && self
+                .corner_query
+                .as_ref()
+                .is_some_and(|query| query.reconfigure_unchanged)
+        {
+            return;
+        }
+        self.corner_query = Some(CornerQuery {
+            correlation: events.correlation(),
+            reconfigure_unchanged,
+        });
         events.emit::<Power::Corners::Access::Query>(Empty {});
     }
 
@@ -139,11 +156,18 @@ impl Owner {
     }
 
     fn corners_queried(&mut self, result: Ui::CornerTrust, events: &Emitter) {
-        if self.closing || self.corner_query.as_ref() != Some(&events.correlation()) {
+        let Some(query) = self
+            .corner_query
+            .as_ref()
+            .filter(|query| !self.closing && query.correlation == events.correlation())
+        else {
             return;
-        }
+        };
+        // A first denial updates the label but does not justify a passive guard retry.
+        let configure = query.reconfigure_unchanged
+            || self.corner_control.trusted.unwrap_or(false) != result.trusted;
         self.corner_query = None;
-        if self.observe_corner_trust(result.trusted, events) {
+        if self.observe_corner_trust(result.trusted, events) && configure {
             self.configure_corner_preference(events);
         }
     }
@@ -1267,7 +1291,11 @@ impl NativePower for AdmittedNative {
     fn query_accessibility(&self, events: Emitter) {
         let admitted = {
             let owner = self.owner.lock().expect("owner poisoned");
-            !owner.closing && owner.corner_query.as_ref() == Some(&events.correlation())
+            !owner.closing
+                && owner
+                    .corner_query
+                    .as_ref()
+                    .is_some_and(|query| query.correlation == events.correlation())
         };
         if admitted {
             self.native.query_accessibility(events);
@@ -1489,7 +1517,15 @@ pub(crate) fn build_owner(
         corners
             .lock()
             .expect("owner poisoned")
-            .query_corners(events);
+            .query_corners(true, events);
+        Ok(())
+    })?;
+    let corners = owner.clone();
+    builder.on::<Ui::Accessibility::Control::Inspect>(move |_, events| {
+        corners
+            .lock()
+            .expect("owner poisoned")
+            .query_corners(false, events);
         Ok(())
     })?;
     let corners = owner.clone();
@@ -1523,6 +1559,12 @@ pub(crate) fn build_owner(
             events.error::<Error::Native::Corners::Occurred>(Fault::new(
                 "accessibility_setup_closing",
                 "Setup is unavailable during shutdown.",
+                true,
+            ));
+        } else if owner.corner_control.trusted == Some(true) {
+            events.error::<Error::Native::Corners::Occurred>(Fault::new(
+                "accessibility_setup_already_trusted",
+                "Accessibility access is already enabled.",
                 true,
             ));
         } else {
