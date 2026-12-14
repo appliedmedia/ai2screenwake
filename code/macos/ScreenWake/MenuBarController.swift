@@ -668,6 +668,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 contentRect: NSRect(x: 0, y: 0, width: 460, height: 440),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false
             )
+            window.level = .floating
             window.isReleasedWhenClosed = false
             window.delegate = self
             let heading = NSTextField(wrappingLabelWithString: instruction)
@@ -691,7 +692,10 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             let opened = openURL(url)
             layoutSetup(anchor: opened ? settingsWindow() : nil)
             if displaySurfaces {
-                window.makeKeyAndOrderFront(nil)
+                window.orderFrontRegardless()
+                if NSApplication.shared.isActive {
+                    window.makeKey()
+                }
             }
             emit(.setupOpened(session: session, opened: opened))
         }

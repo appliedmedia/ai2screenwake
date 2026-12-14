@@ -888,13 +888,24 @@ func runInstallerWindowContracts(assets: URL) throws {
     var drags: [NSDraggingItem] = []
     var inputs: [NativeIntent] = []
     let application = assets.deletingLastPathComponent().appendingPathComponent("Installer Contract.app")
+    weak var installer: MenuBarController?
     let view = try MenuBarController(
-        assets: assets, displaySurfaces: false,
-        openURL: { _ in openings += 1; return true }, currentApplication: { application },
+        assets: assets, makeStatusButton: { _ in (nil, NSButton()) },
+        openURL: { _ in
+            guard let window = installer?.setupWindow else {
+                preconditionFailure("The installer fixture must hide the window before it is ordered")
+            }
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            openings += 1
+            return true
+        },
+        currentApplication: { application },
         settingsWindow: { reads += 1; return anchor },
         beginSetupDrag: { _, _, item in drags.append(item) },
         emit: { inputs.append($0) }, terminate: {}
     )
+    installer = view
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off",
         "badge": "", "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...",
@@ -914,7 +925,8 @@ func runInstallerWindowContracts(assets: URL) throws {
                  "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
     view.render(text: text, flags: flags)
-    check(reads == 0 && openings == 0, "Closed setup must not inspect Settings windows")
+    check(view.setupWindow == nil && reads == 0 && openings == 0,
+          "Ordinary renders must not create setup or inspect Settings windows")
     check(view.popover.contentSize == NSSize(width: 176, height: 168),
           "CompactCornerControls: replacing the wrapping setup button must restore 176 x 168")
     guard let menu = view.popover.contentViewController?.view else {
@@ -961,18 +973,26 @@ func runInstallerWindowContracts(assets: URL) throws {
     view.render(text: text, flags: flags)
     flags["setup_visible"] = true
     flags["open_setup"] = true
-    view.render(text: text, flags: flags)
+    view.render(text: text, flags: flags, setupAdmission: { false })
+    check(view.setupWindow == nil && reads == 0 && openings == 0,
+          "Cancelled setup must not create a window or open Settings")
+    view.render(text: text, flags: flags, setupAdmission: { true })
     guard let window = view.setupWindow, let content = window.contentView,
           let icon = view.setupIcon, let heading = view.setupInstruction,
           let status = view.setupMessage else {
         throw MenuContractFailure.failed("Installer effect must construct its nonpresenting window")
     }
     defer { window.orderOut(nil); window.close() }
-    check(!window.isVisible && openings == 1 && inputs.last == .setupOpened(session: 7, opened: true),
-          "Injected Settings acceptance must not present a real window or grant permission")
+    check(openings == 1 && reads == 1 && inputs.last == .setupOpened(session: 7, opened: true),
+          "Injected Settings acceptance must report one successful open and read its frame once")
+    check(window.isVisible && window.level.rawValue > NSWindow.Level.normal.rawValue &&
+          window.canBecomeKey && !NSApplication.shared.isActive,
+          "InstallerOrdersAboveNormalWindows: ordered=\(window.isVisible) level=\(window.level.rawValue) keyEligible=\(window.canBecomeKey) active=\(NSApplication.shared.isActive)")
+    window.orderOut(nil)
+    flags["open_setup"] = false
+    view.render(text: text, flags: flags)
     check(window.frame.width == 508 && window.frame.minX == 3308 && window.frame.maxY == 1505,
           "SectionAnchoredPlacement: measured Settings content must align at x=3308, width=508, Cocoa top=1505; actual \(window.frame)")
-    flags["open_setup"] = false
     anchor = SettingsWindowAnchor(
         bounds: NSRect(x: -1000, y: 80, width: 740, height: 625), primaryHeight: 1080,
         visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1055),
@@ -988,7 +1008,8 @@ func runInstallerWindowContracts(assets: URL) throws {
     view.render(text: text, flags: flags)
     check(window.frame.width == 508 && window.frame.minX == 532 && window.frame.minY == 0,
           "VisibleFrameClamp: insufficient space below clamps the complete installer into the same screen; actual \(window.frame)")
-    check(reads == 3 && openings == 1, "Setup ticks must follow Settings movement without reopening it")
+    check(!window.isVisible && reads == 4 && openings == 1,
+          "Setup ticks must follow Settings movement without ordering setup again or reopening Settings")
     let point = NSPoint(x: 24, y: icon.frame.midY)
     let source = content.hitTest(point)
     check(source === icon, "WholeButtonDrag: a point far from the icon must hit the whole drag source")
@@ -1026,7 +1047,8 @@ func runInstallerWindowContracts(assets: URL) throws {
     _ = view.windowShouldClose(window)
     let closedReads = reads
     view.render(text: text, flags: flags)
-    check(reads == closedReads && openings == 1, "Retired setup must never re-anchor or reopen")
+    check(!window.isVisible && reads == closedReads && openings == 1,
+          "Retired setup must never order, re-anchor or reopen")
     var normal = text
     normal["setup_session"] = "8"
     normal["setup_message"] = ""
@@ -1045,7 +1067,6 @@ func runInstallerWindowContracts(assets: URL) throws {
           !failureLine.isEditable && !failureLine.isSelectable &&
           failureLine.currentEditor() == nil && failureLine.stringValue == normal["setup_message"],
           "SetupFailureIsPlainLabel: a real failure must be short, not selectable or highlighted")
-    orderInvisible(normalWindow)
     defer { normalWindow.close() }
     check(normalWindow.isVisible, "The setup window must be ordered for the close contract")
     let beforeEscape = inputs.count
@@ -1059,6 +1080,7 @@ func runInstallerWindowContracts(assets: URL) throws {
     check(!normalWindow.isVisible, "The Rust render must hide the dismissed setup window")
     for failure in failures { print("INSTALLER_CONTRACT_FAILED \(failure)") }
     if !failures.isEmpty { throw MenuContractFailure.failed(failures.joined(separator: "\n")) }
+    print("Given inactive ScreenWake, When setup is admitted, Then only its drag window orders above ordinary windows")
     print("Given the setup window for session 8, When the window receives Escape, Then it sends CloseSetup once")
     print("Given supplied Settings frames and a real bundle URL, When the installer renders and its edge is pressed, Then section anchoring, whole-button dragging and unclipped concise copy pass")
 }
