@@ -307,6 +307,14 @@ pub struct LogSnapshot {
     pub readable: Option<ReadableLog>,
 }
 
+/// Verified filename for this run, without its private parent path.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogLocation {
+    /// No filename is advertised for an unavailable readable file.
+    pub filename: Option<String>,
+}
+
 impl Fault {
     /// Construct a source-less error; an emitter attaches triggering correlation.
     pub fn new(code: &str, message: &str, recoverable: bool) -> Self {
@@ -520,10 +528,12 @@ pub mod Error {
 pub mod Log {
     /// Read-only current-owner diagnostic history.
     pub mod Session {
-        /// Read-only canonical history and its bounded diagnostic projection.
+        /// Native log-open and file availability facts, never document contents.
         pub mod History {
             action!(Query, super::super::super::Empty, true);
             action!(Snapshot, super::super::super::LogSnapshot, false);
+            action!(Locate, super::super::super::Empty, true);
+            action!(Located, super::super::super::LogLocation, false);
         }
     }
 }

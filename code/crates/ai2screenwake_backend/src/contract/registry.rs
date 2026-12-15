@@ -20,8 +20,8 @@
 //! ```
 
 use super::{
-    ActionJournal, Empty, EntityId, Error, Fault, IdGeneration, LOG_MEMORY_LIMIT, Log, LogSnapshot,
-    Power, RejectedApply,
+    ActionJournal, Empty, EntityId, Error, Fault, IdGeneration, LOG_MEMORY_LIMIT, Log, LogLocation,
+    LogSnapshot, Power, RejectedApply,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -30,6 +30,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
     num::NonZeroU64,
+    path::Path,
     sync::{Arc, Condvar, Mutex, Weak},
     thread,
 };
@@ -393,26 +394,18 @@ impl RegistryBuilder {
     /// Reject missing required handlers before the runtime can emit any commands.
     pub fn build(mut self) -> Result<Registry, StartupError> {
         self.on::<Log::Session::History::Query>(|_, events| {
-            let (mut view, journal) = {
-                let inner = events.registry.0.lock().expect("Actions queue poisoned");
-                (
-                    LogSnapshot {
-                        storage_error: inner.journal_fault.clone(),
-                        readable: None,
-                    },
-                    inner.journal.clone(),
-                )
-            };
-            if let Some(journal) = journal {
-                match journal.readable_log() {
-                    Ok(readable) => view.readable = readable,
-                    Err(fault) => {
-                        events.error::<Error::Log::Storage::Occurred>(fault.clone());
-                        view.storage_error = Some(fault);
-                    }
-                }
-            }
+            let view = events.log_snapshot();
             events.emit::<Log::Session::History::Snapshot>(view);
+            Ok(())
+        })?;
+        self.on::<Log::Session::History::Locate>(|_, events| {
+            let filename = events.log_snapshot().readable.and_then(|file| {
+                Path::new(&file.path)
+                    .file_name()?
+                    .to_str()
+                    .map(str::to_owned)
+            });
+            events.emit::<Log::Session::History::Located>(LogLocation { filename });
             Ok(())
         })?;
         let registered: HashSet<_> = self.handlers.values().map(|v| v.identity).collect();
@@ -890,6 +883,27 @@ pub struct Emitter {
 }
 
 impl Emitter {
+    fn log_snapshot(&self) -> LogSnapshot {
+        let (storage_error, journal) = {
+            let inner = self.registry.0.lock().expect("Actions queue poisoned");
+            (inner.journal_fault.clone(), inner.journal.clone())
+        };
+        let mut view = LogSnapshot {
+            storage_error,
+            readable: None,
+        };
+        if let Some(journal) = journal {
+            match journal.readable_log() {
+                Ok(file) => view.readable = file,
+                Err(fault) => {
+                    self.error::<Error::Log::Storage::Occurred>(fault.clone());
+                    view.storage_error = Some(fault);
+                }
+            }
+        }
+        view
+    }
+
     /// Current append receipt, not a business-state query or a UI response.
     pub fn persistence_error(&self) -> Option<&Fault> {
         self.persistence_error.as_ref()

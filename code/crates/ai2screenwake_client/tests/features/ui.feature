@@ -81,6 +81,8 @@ Feature: Generated native menu follows observed owner state
     Then the hover panel names the existing owner log without journaling its path
     When its typed log query is emitted
     Then the viewer and file use that same owner-run destination
+    When the readable path is replaced with a link to the same file and opened again
+    Then the hover menu no longer names the refused file
     When its typed Quit is emitted
     Then confirmed Off precedes terminal rendering and the private endpoint is removed
 
@@ -442,14 +444,31 @@ Feature: Generated native menu follows observed owner state
       | Off     |
       | On      |
 
-  @readable_log_name
-  Scenario: A readable snapshot sends the actual file identity only when opening the log
+  @readable_log_name @log_only_fix
+  Scenario: A log query sends checked text once without rebuilding the menu
     Given a typed native menu observation is registered
     When the existing log query is emitted
-    And its readable snapshot supplies a timestamped absolute path
-    Then the viewer opens with only the file identity and committed size
+    And its readable snapshot describes a valid file
+    Then the viewer receives only the checked file text and title
     When the owner observes confirmed protection On
     Then the log stays visible without resending the file or reactivating the window
+
+  @log_only_fix
+  Scenario Outline: An unreadable <condition> log reports its correlated error before opening
+    Given a typed native menu observation is registered
+    When the existing log query is emitted
+    And its readable snapshot describes a <condition> file
+    Then a <fault> read error for that query precedes the safe log-only view
+
+    Examples:
+      | condition      | fault          |
+      | missing        | missing        |
+      | empty          | empty          |
+      | wrong-identity | identity       |
+      | short          | short          |
+      | unterminated   | newline        |
+      | invalid-utf8   | encoding       |
+      | symlink        | symlink        |
 
   Scenario: Confirmed owner On is projected through the one rendering observation stream
     Given a typed native menu observation is registered

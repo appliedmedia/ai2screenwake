@@ -61,7 +61,7 @@ Feature: Private framed shared-owner transport
     Then startup and On still succeed while Show Log emits the named error before its failed view
 
   @readable_log
-  Scenario: A failed readable log is explicit and does not poison binary replay
+  Scenario: A final-path log symlink is rejected without poisoning binary replay
     Given a real private owner socket
     When an unsafe readable log destination is queried
     Then the readable error precedes the failed view and the binary journal still accepts cleanup

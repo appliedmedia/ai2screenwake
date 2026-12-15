@@ -34,11 +34,15 @@
 
 AndrewC at `2026-12-14T21:21:27-08:00`: "Make these changes, do a curmudgeon review, then merge to main. No CodeRabbit needed." The direct-main waiver applies only to the `Log...` button title, the `Log:` hover row, and the complete readable log that grows downward, with its window. The coordinator owns the triad, its one fix pass, final checks and main readback. U23 stays open until that readback.
 
-Source worker `task_38f7a41bbd61` used baseline `mod:c60+s65='copilot:gpt-5.6-terra:1M:xhigh'`. The Copilot session reports `gpt-6.2-sol`, `max`, and `long_context`. The exact context token limit is not verified.
+Startup: Task `task_757138ab9275`, Dispatch `ctx_5356513ed9d5`, receipt `msg_176a7ec9a2ea`. The worker verified the `log-append` worktree at `a612bf1` and read the shared and project rules.
+
+Source: Task `task_38f7a41bbd61`, Dispatch `ctx_98ca61af9594`, receipt `msg_31bb15ea20c7`. Baseline: `mod:c60+s65='copilot:gpt-5.6-terra:1M:xhigh'`. The native session reported `gpt-6.2-sol`, `max` and `long_context`. The exact token limit was not verified.
 
 The regression tests first ran on production source `a612bf1`. Both old labels failed their checks. The long-run check found 207 bytes before the second open and 17,677 bytes after it. The AppKit check compiled and failed because the newest line was outside the viewport. The worker retained the four results in `target/log-append/`.
 
-Pre-triad check `1797313263533-43805` at `710ccea` exited 1 after 134.16 seconds. The growth test reached its five-second wait limit before the last append. The test now uses the real readable writer without a binary file. Other IPC cases still test the binary journal. The growth test waits for the last append and records elapsed time without a speed check.
+Pre-triad attempt `1797313263533-43805` ran `cargo xtask check` at `710ccea`. It exited 1 in 133.86 runner seconds and 134.16 external seconds. The growth test stopped at its five-second wait. The bundle stage did not run.
+
+Retry: Task `task_45fe06e68997`, Dispatch `ctx_5957ca7e48be`, receipt `msg_a3433f6cfadf`. That receipt does not verify its model, context or effort separately. Attempt `1797313616281-53493` ran the same check at `2eb018d` and exited 0. It passed 423 scenarios, 1,421 steps, 22 AppKit press routes and 37 AppKit groups. It took 116.08 runner seconds and 116.35 external seconds. This is the batch's only passing full suite. See the [triad and sole correction](<#u23-triad-and-sole-correction>) for final validation.
 
 ### U16 delivery
 
@@ -182,6 +186,17 @@ Completed installer source: Task `task_bcbe1d5bfdb8`/Dispatch `ctx_a9b58f728b10`
 The coordinator observed m4 holding both idle assertions continuously for 42:01:53 in the `pmset` log, before release and recreation at 13:04:08 and 13:04:09. Since 2026-12-09 19:00, `loginwindow` logged "PMNoDisplaySleepEnabled so do not launch screen saver" 136 times. The screensaver started at 10:54:53 from the top-right hot corner (`wvous-tr-corner` value 5, Start Screen Saver). The log says "_handleStartNotification | entered (hotcorner)".
 
 The installed app is ad-hoc signed with its cdhash as the designated requirement. Its Accessibility grant does not carry across rebuilds. Corner protection was off on m4 until AndrewC re-added AI2ScreenWake on 2026-12-11. The coordinator then observed the enabled modifying mouse-moved event tap. On the same date, m3 and m5 were both in No Sleep with the same top-right corner and had no AI2ScreenWake event tap. These observations do not change G1 acceptance.
+
+### 2026-12-14 INT-0030: Keep the complete readable log
+
+* Mistake: The readable file kept only a recent view and could lose entries before the next open. The installed example had 202 lines, ending with an omission notice. This supersedes the log order in [INT-0008](<#2026-11-18-int-0008-fix-actual-held-input-preview-control-and-newest-first-logs>).
+* Correction: AndrewC at `2026-12-14T21:20:58-08:00`: "Let's make the button inside the control-click popup just Log..., and let's have the tooltip be "Log:" and refer to the file. Also, for some reason, the log file is cutting off lines? It can grow a lot bigger and not cut anything off. If it's easier on memory and saving to just have it grow downward, that's fine."
+* Corrective actions:
+  * `[x]` The dropdown uses `Log...` with the same shortcut. The hover uses `Log:` and names only a verified file from the current run.
+  * `[x]` The readable file appends every entry in sequence order. The file does not replace a previous run or store payload values. The binary journal rules stay the same.
+  * `[x]` Rust reads the verified file and reports a correlated error before it sends any failure notice. The native window opens at the bottom and supports selection and copy across lines.
+  * `[_]` Complete final validation and read back the direct push to main. Keep U23 open until readback.
+* Regression: [A long owner run keeps every readable entry between log opens](<../../code/crates/ai2screenwake_client/tests/features/ipc.feature#L45>). On `a612bf1`, the file had 207 bytes before the second open. The green case at `2eb018d` had 89,228 bytes before that open and 1,028 ordered rows at the end. The report paths are `target/log-append/red-rust.log` and `target/log-append/retry-growth-alone.log`.
 
 ### 2026-12-14 INT-0029: Refresh corner trust on hover
 
@@ -853,7 +868,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 5.10. While confirmed On, `protected_idle_duration_seconds = floor(min(observed_idle_age_ms, monotonic_elapsed_since_effective_on_ms) / 1000)`. The protected-idle anchor is the latest genuine OS-reported user activity, bounded below by the current native-confirmed On interval. Repeated TurnOn/queries never restart it; genuine activity, actual forced-sleep/wake interruption, off/re-enable, and process restart reset the applicable interval so no pre-protection or through-sleep time counts.
   * 5.11. Native evidence carries the same sampling/episode identity and generation/correlation checks through named logged events. Capture confirmed cancellations with paired actual UTC/monotonic timestamps; record event minutes against that occurrence's protected-idle anchor, never recalculate against a later episode or use file mtimes. Snapshot clock sources and episode updates atomically; stale samples/receipts cannot overwrite newer state or enter a new interval. Activity/new On/restart reset the live event list; durable history retains real records, but replay never recreates live assertions/events.
   * 5.12. The owner appends a readable line after each successful binary append. It creates an owner-only file for each run and never follows links or replaces another run's file. The first line gives the absolute path. Action lines follow in sequence order, with stable registry numbers and no payload values. The readable stream has no line or byte limit.
-  * 5.13. A log-open request emits `Log::Session::History::Query`. The matching `LogSnapshot` gives file identity, committed size and any storage error. It does not carry log text. AppKit reads the verified file in pages and opens at the newest line at the bottom. Other renders do not resend the file descriptor data or scroll the window. Log failures use the error path in 7.1. The binary journal and the three MCP tools do not change.
+  * 5.13. A log-open request emits `Log::Session::History::Query`. The matching `LogSnapshot` gives file identity, committed size and any storage error. Rust opens the file without following links and checks its identity and contents. Rust reads the committed bytes on the Actions worker. It sends the text once in a log-only update. AppKit does no log file I/O. The selectable window opens at the newest line. Other renders do not change the log. A correlated read error precedes the native notice. The binary journal and the three MCP tools do not change.
 * 6. MCP and local authorization
   * 6.1. Only `is_on`, `turn_on`, `turn_off`: "Am I on?", "Turn on", "Turn off". Input schema `{"type":"object","properties":{},"additionalProperties":false}`; idempotent setters.
   * 6.2. `Status={is_on:bool|null,desired_on:bool,state:"off"|"on"|"pending"|"error",revision:u64,operation_id:string|null}`. True requires current-generation convergence with both resources; false requires confirmed zero resources and convergence. Otherwise null avoids false success/off. Queries return an ordered snapshot, including pending/error.
@@ -878,7 +893,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 8.6. Add separate executable Cucumber acceptance cases for native idle age shorter/longer than confirmed-On age, repeated TurnOn/query stability, genuine activity/off/re-enable/restart/forced-sleep-wake resets, query sampling failure with null duration/recoverable error and independent protection truth, stale observations, and omission of On-only fields when off/unresolved.
   * 8.7. Require atomic executable cases for actual Unix UTC millisecond timestamps, occurrence-recorded monotonic minutes across wall-clock jumps/new intervals, empty lists without inferred entries, request-plus-successful-cancellation evidence only, exclusion of nonsuppressible events, latest-64 explicit truncation, atomic episode snapshots, stale receipt rejection, and historical replay without live events. D3 supplies deterministic episode/proof processing; real native cancellation-stream and support-matrix evidence remain unverified, without promising an available hook.
   * 8.8. Requirement-based executable acceptance for 2.4 asserts icon state and primary-click intent across confirmed Off/On, pending, and failure, including accessible access to menu controls and Quit. Integrated SVGs, generated-host source, and non-presenting AppKit support checks are not proof of final real built-app interactions.
-  * 8.9. D4 acceptance covers each case within the existing sanity budget. Right-click and long press open the dropdown without changing protection. A long-press release does not toggle power. The status follows observed On, Off, Pending and Error states. The log controls open the read-only window. Failures use the existing error path. `Quit` remains available and performs cleanup. Keep the primary-click toggle and exactly three MCP tools.
+  * 8.9. D4 acceptance covers each case within the existing sanity budget. Right-click and long press open the dropdown without changing protection. A long-press release does not toggle power. The status follows observed On, Off, Pending and Error states. The log controls open the read-only window. Failures use the existing error path. Sanity opens a log from the production journal and checks the first persisted action. The affected Rust and AppKit tests cover log growth, read failures, selection, copy and scroll position. `Quit` remains available and performs cleanup. Keep the primary-click toggle and exactly three MCP tools.
   * 8.10. Research evidence MUST name the communities and candidate families actually searched, retrieve original answers/comments through legitimate official interfaces where available, and separate original evidence from indexed snippets, historical observations, source reasoning and current target-app tests. Challenge-protected or otherwise inaccessible originals remain explicitly unread; NEVER bypass access controls or equate query counts, answer acceptance or missing documentation with exhaustive coverage, working code or impossibility. Canonical example: INT-0015, **CommunityCoverageIsNotExhaustiveness**.
   * 8.11. **ProviderCorpusAndObservationTime** (INT-0017): provider inspection MUST paginate issue comments, standalone inline comments, full review bodies and every listed review's child comments; embedded file/minor suggestions count regardless of summary actionable count. Deduplicate copies, timestamp availability claims, and handle newly user-requested received findings without another initial trigger or local triad.
 * 9. ModelPicker
@@ -991,6 +1006,29 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U23 triad and sole correction
+
+Comparison base `a612bf1beb04dc4c7e080d21415bbbdea843202a`. Triad input `2eb018d98c9fe1e6097c3dccc3677db39c9f14ec`. The [delivery ledger](<#u23-readable-log-delivery>) records the failed and passing pre-triad checks.
+
+* ARCH: Task `task_b72bdb0f3978`, Dispatch `ctx_61743be8b399`, startup `msg_41923904fdca`, five findings in `msg_36d22cf16d44`.
+* QUALITY: Task `task_2dbf75f5d4b1`, Dispatch `ctx_24ba5c101a97`, startup `msg_24260a66b157`, six findings in `msg_b7964290b46c`.
+* PROCESS: Task `task_c8e126764f3b`, Dispatch `ctx_e1a34c22a745`, startup `msg_15673194f169`, two findings in `msg_a66d8a10b473`.
+
+Sole fix: Task `task_adebf66f0cf0`, Dispatch `ctx_c664d20ed6d8`. Baseline: `mod:c65+s70='copilot:gpt-5.6-terra:1M:xhigh'`. The native session reports `gpt-6.2-sol`, `max`, and `long_context`. The exact token limit is not verified. The brief permits the stronger profile for the Rust and AppKit file boundary.
+
+* ARCH-001, ARCH-002, ARCH-004, QUALITY-002 and QUALITY-004: Rust reads the checked file off the UI thread. It reports a read fault on the original query before the log-only notice. The Rust requirements cover missing and empty files, identity, short reads, the final newline, UTF-8 and a final symlink.
+* ARCH-003: The hover uses the verified name from `Located`. It does not name a file that the writer refused. The full hover path remains private to the native delivery.
+* ARCH-005 and QUALITY-005: `NSTextView` restores selection and copy across lines. The native contract observes delivery with a monotonic hang guard. It checks that the first view shows the newest line.
+* QUALITY-001 and QUALITY-003: The growth fixture uses the production append route and removes only the per-entry binary sync. Sanity opens one log from the production journal.
+* QUALITY-006: The READMEs name `Log...` and `Log:` and distinguish the two static labels from controls.
+* PROCESS-001 and PROCESS-002: [INT-0030](<#2026-12-14-int-0030-keep-the-complete-readable-log>) records the complaint and regression. The delivery ledger names both full-check attempts. No second triad or full suite follows this correction.
+
+The observed older logs on this host reached 28,412 bytes under the former cap. The growth case shows about 87 bytes per action. At that rate, 10,000 entries use about 0.9 MB. The writer formats one row at a time. It stores one registry number per subject. Disk use grows with the file. An open reads the file once and uses memory proportional to its size during transfer and display. The window releases the text on close. This avoids a separate page index and does not limit the file size.
+
+The seven read-fault checks and log-only delivery check failed on unchanged triad production. The AppKit check compiled and failed because the table did not support a selection across rows. A temporary cutoff after 256 entries made the production-path growth test fail at 22,183 bytes. Restoring all appends gave 89,228 bytes before the second open. The fix receipt records the test outputs.
+
+Final validation is separate from the passing pre-triad check. On the corrected clean HEAD, run `cargo xtask build --profile release`, `cargo xtask prepare`, `cargo xtask sanity` and the affected Rust tests. The build runs the AppKit contracts. See `target/log-append/triad-fix-receipt.json` for the final SHA, commands and results. The coordinator alone pushes the validated SHA and reads back main under the direct-main waiver.
 
 ### U22 triad and sole correction
 
@@ -1567,7 +1605,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 ## Operator next actions
 
 * U22 is merged. The installed m5 witness for hover, link clicks and log-name truncation remains open. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>).
-* [U23](<#u23-readable-log-delivery>) needs the coordinator's triad, fix pass, final checks and main readback.
+* [U23](<#u23-readable-log-delivery>) stays open until the coordinator reads back the push to main. Use the [sole correction and final validation](<#u23-triad-and-sole-correction>).
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused/unimplemented/unverified. U6 and U7 source merged in PR #14; live panel/drag/grant/filter efficacy and physical acceptance remain separate. Basic assertions/veto remain independent of optional corners, with no ordinary notice. No worker live app, Settings/TCC/input/saver operation occurs, and a local candidate is neither release nor user confirmation.

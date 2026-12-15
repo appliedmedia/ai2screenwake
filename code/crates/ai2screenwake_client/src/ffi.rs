@@ -10,17 +10,16 @@ use std::{
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::Ordering,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
     time::{Duration, Instant},
 };
 
+mod log;
 mod shutdown;
-use shutdown::{
-    Signals, deliver_after_disposal, observe_cleanup, report_log_read_failure, shutdown_retry,
-};
+use shutdown::{Signals, deliver_after_disposal, observe_cleanup, shutdown_retry};
 
 const PREVIEW_INPUT_LIMIT: usize = 32;
 
@@ -47,8 +46,6 @@ pub enum NativeIntent {
     ShowLog,
     /// Dismiss only the auxiliary read-only presentation.
     CloseLog,
-    /// Report a failure opening or reading the observed log file.
-    LogReadFailed,
     /// Request the fixed product website through a logged native effect.
     OpenInfo,
     /// The native workspace accepted the logged website effect.
@@ -87,6 +84,7 @@ type TerminalDelivery = Arc<(Mutex<Option<Ui::Projection>>, Condvar)>;
 struct HoverLogTarget {
     display: String,
     path: String,
+    filename: String,
 }
 
 impl HoverLogTarget {
@@ -96,6 +94,7 @@ impl HoverLogTarget {
         Some(Self {
             display: format!("…/{directory}/{name}"),
             path: path.to_str()?.into(),
+            filename: name.into(),
         })
     }
 }
@@ -105,10 +104,29 @@ struct RenderSink {
     terminal: Option<TerminalDelivery>,
     setup_activation: Mutex<Option<(CorrelationId, Option<u64>)>>,
     hover_log: Option<HoverLogTarget>,
+    hover_log_verified: AtomicBool,
 }
 
 impl ObservationSink for RenderSink {
     fn observed(&self, envelope: KvEnvelope) {
+        if let Some(location) = envelope
+            .payload::<Log::Session::History::Located>()
+            .expect("canonical log availability")
+        {
+            self.hover_log_verified.store(
+                self.hover_log
+                    .as_ref()
+                    .is_some_and(|log| location.filename.as_deref() == Some(log.filename.as_str())),
+                Ordering::Relaxed,
+            );
+        }
+        if envelope
+            .payload::<Error::Log::Storage::Occurred>()
+            .expect("canonical log error")
+            .is_some_and(|fault| fault.fault_code.starts_with("readable_log_"))
+        {
+            self.hover_log_verified.store(false, Ordering::Relaxed);
+        }
         let mut cancel_setup = false;
         let mut activation = self
             .setup_activation
@@ -198,8 +216,10 @@ impl ObservationSink for RenderSink {
                         return;
                     }
                 }
-                // This display-only destination is not part of the journaled Render action.
-                if let Some(log) = &self.hover_log {
+                // The observed filename admits the private path to native rendering only.
+                if self.hover_log_verified.load(Ordering::Relaxed)
+                    && let Some(log) = &self.hover_log
+                {
                     render
                         .text
                         .insert("hover_log_value".into(), log.display.clone());
@@ -223,8 +243,6 @@ struct Presentation {
     confirmed_on: bool,
     error: String,
     error_recovery: bool,
-    log_visible: bool,
-    log_query: Option<CorrelationId>,
     quitting: Option<CorrelationId>,
     closing: bool,
     termination_failed: bool,
@@ -517,8 +535,6 @@ impl Presentation {
                     "toggle_enabled".into(),
                     self.status.is_some() && !self.closing,
                 ),
-                ("log_visible".into(), self.log_visible),
-                ("activate_log".into(), false),
                 ("quit_enabled".into(), self.quitting.is_none()),
                 ("terminate".into(), terminate),
                 ("termination_failed".into(), self.termination_failed),
@@ -586,12 +602,15 @@ fn observe_menu_deferred(
     terminal: Option<TerminalDelivery>,
     hover_log: Option<HoverLogTarget>,
 ) -> Subscription {
-    let subscription = bus.subscribe(Arc::new(RenderSink {
+    let sink = Arc::new(RenderSink {
         observer,
         terminal,
         setup_activation: Mutex::new(None),
         hover_log,
-    }));
+        hover_log_verified: AtomicBool::new(false),
+    });
+    let subscription = bus.subscribe(sink.clone());
+    log::observe(bus, &sink);
     let presentation = Arc::new(Mutex::new(Presentation::default()));
     let platform = presentation.clone();
     bus.observe_action::<Power::Corners::Access::Queried>(move |result, events| {
@@ -701,50 +720,6 @@ fn observe_menu_deferred(
         let mut view = snapshot.lock().expect("menu projection poisoned");
         view.observe_status(status, events);
     });
-    let requested = presentation.clone();
-    bus.observe_action::<Log::Session::History::Query>(move |_, events| {
-        requested
-            .lock()
-            .expect("menu projection poisoned")
-            .log_query = Some(events.correlation());
-    });
-    let log = presentation.clone();
-    bus.observe_action::<Log::Session::History::Snapshot>(move |snapshot, events| {
-        let mut view = log.lock().expect("menu projection poisoned");
-        if view.log_query.as_ref() != Some(&events.correlation()) {
-            return;
-        }
-        view.log_visible = true;
-        if snapshot.storage_error.is_some() {
-            view.error = "Some history could not be saved.".into();
-            view.error_recovery = false;
-        }
-        let mut projection = view.projection(false);
-        if snapshot.storage_error.is_some() {
-            projection
-                .text
-                .insert("log_error".into(), view.error.clone());
-        }
-        if let Some(file) = snapshot.readable {
-            projection.text.extend([
-                ("log_path".into(), file.path),
-                ("log_bytes".into(), file.bytes.to_string()),
-                ("log_device".into(), file.device.to_string()),
-                ("log_inode".into(), file.inode.to_string()),
-            ]);
-        }
-        projection.flags.insert("activate_log".into(), true);
-        events.emit::<Ui::Menu::Presentation::Render>(projection);
-    });
-    let closed = presentation.clone();
-    bus.observe_action::<Ui::Log::Window::Dismissed>(move |_, events| {
-        let mut view = closed.lock().expect("menu projection poisoned");
-        view.log_query = None;
-        if view.log_visible {
-            view.log_visible = false;
-            view.render(events);
-        }
-    });
     let quit = presentation.clone();
     bus.observe_action::<Power::Session::Protection::Quit>(move |_, events| {
         let mut view = quit.lock().expect("menu projection poisoned");
@@ -782,7 +757,15 @@ fn observe_menu_deferred(
     error_observer!(Error::Native::Activity::Occurred);
     error_observer!(Error::Dispatch::Validation::Occurred);
     error_observer!(Error::Ipc::Protocol::Occurred);
-    error_observer!(Error::Log::Storage::Occurred);
+    let storage = presentation.clone();
+    bus.observe_action::<Error::Log::Storage::Occurred>(move |failure, events| {
+        if !log::is_read_fault(&failure) {
+            storage
+                .lock()
+                .expect("menu projection poisoned")
+                .fault(failure, events);
+        }
+    });
     error_observer!(Error::Telemetry::Configuration::Occurred);
     error_observer!(Error::Telemetry::Transport::Occurred);
     error_observer!(Error::Telemetry::Buffer::Occurred);
@@ -1076,6 +1059,7 @@ fn run_host(
     if let Some(error) = startup_error {
         bus.emit::<Error::Dispatch::Validation::Occurred>(error);
     } else {
+        bus.emit::<Log::Session::History::Locate>(Empty {});
         bus.emit::<Power::Session::Protection::Query>(Empty {});
     }
     let tracking = Arc::new(Mutex::new(QuitTracking::default()));
@@ -1132,7 +1116,6 @@ fn run_host(
                 NativeIntent::Quit => {}
                 NativeIntent::ShowLog => bus.emit::<Log::Session::History::Query>(Empty {}),
                 NativeIntent::CloseLog => bus.emit::<Ui::Log::Window::Dismissed>(Empty {}),
-                NativeIntent::LogReadFailed => report_log_read_failure(&bus),
                 NativeIntent::OpenInfo => bus.emit::<Ui::Info::Website::Activated>(Empty {}),
                 NativeIntent::InfoOpened | NativeIntent::InfoFailed => {
                     bus.emit::<Ui::Info::Website::Completed>(Ui::WebsiteCompletion {

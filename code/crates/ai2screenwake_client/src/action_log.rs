@@ -198,7 +198,7 @@ enum Readable {
 }
 
 /// One exclusive file descriptor for the life of the run.
-pub(crate) struct ReadableFile {
+struct ReadableFile {
     path: String,
     file: File,
     bytes: u64,
@@ -274,9 +274,32 @@ fn readable_parent(path: &Path, uid: u32, create: bool) -> Result<(File, CString
     ))
 }
 
+/// Open a private readable file without following a parent or final symlink.
+pub(crate) fn open_readable_log(path: &Path, uid: u32) -> Result<(File, fs::Metadata), Fault> {
+    let (directory, name) = readable_parent(path, uid, false)?;
+    let file = open_readable_at(&directory, &name, libc::O_RDONLY).map_err(|error| {
+        match (error.kind(), error.raw_os_error()) {
+            (io::ErrorKind::NotFound, _) => {
+                Fault::new("readable_log_missing", "The readable log is missing.", true)
+            }
+            (_, Some(libc::ELOOP)) => Fault::new(
+                "readable_log_symlink",
+                "The readable log is a symbolic link.",
+                true,
+            ),
+            _ => readable_io(error),
+        }
+    })?;
+    let metadata = file.metadata().map_err(readable_io)?;
+    if !private_file(&metadata, uid) {
+        return Err(readable_unsafe());
+    }
+    Ok((file, metadata))
+}
+
 impl ReadableFile {
     /// Claim the run's timestamped name without opening or replacing an existing file.
-    pub(crate) fn create(path: &Path, uid: u32) -> Result<Self, Fault> {
+    fn create(path: &Path, uid: u32) -> Result<Self, Fault> {
         let absolute = path.to_str().ok_or_else(readable_unsafe)?;
         if absolute.contains(['\r', '\n']) {
             return Err(readable_unsafe());
@@ -302,12 +325,7 @@ impl ReadableFile {
     }
 
     /// Append exactly one metadata line, never an older journal record or payload.
-    pub(crate) fn append(
-        &mut self,
-        uid: u32,
-        sequence: u64,
-        envelope: &KvEnvelope,
-    ) -> Result<(), Fault> {
+    fn append(&mut self, uid: u32, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
         let metadata = self.file.metadata().map_err(readable_io)?;
         if !private_file(&metadata, uid) || metadata.len() != self.bytes {
             return Err(readable_unsafe());
@@ -319,16 +337,10 @@ impl ReadableFile {
     }
 
     /// Verify that the name still opens the original private file.
-    pub(crate) fn snapshot(&self, uid: u32) -> Result<ReadableLog, Fault> {
-        let (directory, name) = readable_parent(Path::new(&self.path), uid, false)?;
-        let named = open_readable_at(&directory, &name, libc::O_RDONLY)
-            .and_then(|file| file.metadata())
-            .map_err(readable_io)?;
+    fn snapshot(&self, uid: u32) -> Result<ReadableLog, Fault> {
+        let (_, named) = open_readable_log(Path::new(&self.path), uid)?;
         let original = self.file.metadata().map_err(readable_io)?;
-        if !private_file(&named, uid)
-            || (named.dev(), named.ino(), named.len())
-                != (original.dev(), original.ino(), self.bytes)
-        {
+        if (named.dev(), named.ino(), named.len()) != (original.dev(), original.ino(), self.bytes) {
             return Err(readable_unsafe());
         }
         Ok(ReadableLog {
@@ -382,6 +394,8 @@ pub(crate) struct FileJournal {
     previous: PathBuf,
     uid: u32,
     state: Mutex<State>,
+    #[cfg(test)]
+    pub(crate) sync_binary_data: bool,
 }
 
 impl FileJournal {
@@ -401,6 +415,8 @@ impl FileJournal {
             active: active_path,
             previous,
             uid,
+            #[cfg(test)]
+            sync_binary_data: true,
             state: Mutex::new(State {
                 file,
                 bytes,
@@ -410,6 +426,15 @@ impl FileJournal {
                 readable: Readable::Pending(readable),
             }),
         })
+    }
+
+    /// Keep the production append path identical when its test removes only the disk flush.
+    fn sync_active(&self, file: &File) -> io::Result<()> {
+        #[cfg(test)]
+        if !self.sync_binary_data {
+            return Ok(());
+        }
+        file.sync_data()
     }
 
     fn write(&self, state: &mut State, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
@@ -459,7 +484,7 @@ impl FileJournal {
             .write_all(&Sha256::digest(&bytes))
             .map_err(io_fault)?;
         state.file.write_all(&bytes).map_err(io_fault)?;
-        state.file.sync_data().map_err(io_fault)?;
+        self.sync_active(&state.file).map_err(io_fault)?;
         state.bytes += framed;
         state.next = sequence.checked_add(1).ok_or_else(|| {
             Fault::new(

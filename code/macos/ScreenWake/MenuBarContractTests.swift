@@ -93,75 +93,77 @@ func runLogWindowContract(assets: URL) throws {
         assets: assets, displaySurfaces: false, makeStatusButton: { _ in (nil, NSButton()) },
         emit: { inputs.append($0) }, terminate: {}
     )
-    let manager = FileManager.default
-    guard let resolved = realpath(manager.temporaryDirectory.path, nil) else {
-        throw MenuContractFailure.failed("The fixture directory could not be resolved")
-    }
-    defer { free(resolved) }
-    let directory = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? manager.removeItem(at: directory) }
     let basename = "20261117tu100720_ai2sw.log"
-    let file = directory.appendingPathComponent(basename)
+    let path = "/private/example/Library/Logs/AI2ScreenWake/\(basename)"
     let rows = (0..<320).map { "\($0)  Log:Session:History:Query" }
-    let content = ([file.path] + rows).joined(separator: "\n") + "\n"
-    try content.write(to: file, atomically: false, encoding: .utf8)
-    try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-    var info = stat()
-    guard stat(file.path, &info) == 0 else {
-        throw MenuContractFailure.failed("The fixture log did not expose its file identity")
+    let content = ([path] + rows).joined(separator: "\n") + "\n"
+    let observed = ObservedMenu()
+    observed.attach(view)
+    observed.observed(text: ["log_title": basename, "log_text": content], flags: ["log_visible": true])
+    let started = DispatchTime.now()
+    let deadline = started + .seconds(120)
+    while view.logTextView == nil {
+        guard DispatchTime.now() < deadline else {
+            let seconds = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
+            throw MenuContractFailure.failed("The log render did not arrive after \(seconds) seconds")
+        }
+        _ = CFRunLoopRunInMode(.defaultMode, 0.01, true)
     }
-    let text = [
+    guard let log = view.logTextView, let scroll = log.enclosingScrollView, let window = view.logWindow,
+          let layout = log.layoutManager, let container = log.textContainer,
+          window.title == basename, log.string == content, log.isSelectable, !log.isEditable else {
+        throw MenuContractFailure.failed("The viewer did not show the complete selectable log from Rust")
+    }
+    func bounds(of line: String) -> NSRect {
+        let range = (content as NSString).range(of: line)
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        return layout.boundingRect(forGlyphRange: glyphs, in: container)
+            .offsetBy(dx: log.textContainerOrigin.x, dy: log.textContainerOrigin.y)
+    }
+    let newest = bounds(of: rows[319])
+    guard !newest.isEmpty, scroll.documentVisibleRect.intersects(newest),
+          !scroll.documentVisibleRect.intersects(bounds(of: path)) else {
+        throw MenuContractFailure.failed("LogOpensAtNewest: the newest line at the bottom is not visible on open")
+    }
+    let selected = "\(rows[0])\n\(rows[1])"
+    let selection = (content as NSString).range(of: selected)
+    log.setSelectedRange(selection)
+    log.scrollRangeToVisible(selection)
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let wroteSelection = log.writeSelection(to: pasteboard, types: log.writablePasteboardTypes)
+    let copied = pasteboard.string(forType: .string)
+    guard wroteSelection, copied == selected else {
+        throw MenuContractFailure.failed(
+            "LogTextSelection: selection \(log.selectedRange()) expected \(selection); " +
+            "write=\(wroteSelection) copied=\(String(describing: copied))"
+        )
+    }
+    let menu = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
         "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...", "open_menu": "Open menu",
         "quit": "Quit", "error": "", "tooltip": "Off", "cycle_preview": "Cycle TV",
         "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
-        "log_path": file.path, "log_bytes": String(content.utf8.count),
-        "log_device": String(UInt64(truncatingIfNeeded: info.st_dev)), "log_inode": String(info.st_ino),
     ].merging(hoverFixtureCopy()) { current, _ in current }
-    var flags = [
-        "log_visible": true, "activate_log": true, "quit_enabled": true, "toggle_enabled": true,
-        "corner_installed": false, "corner_on": true,
-    ]
-    view.render(text: text, flags: flags)
-    let deadline = Date().addingTimeInterval(2)
-    while view.logTable == nil && Date() < deadline {
-        _ = RunLoop.current.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.01)))
-    }
-    guard let table = view.logTable, let scroll = table.enclosingScrollView, let window = view.logWindow,
-          table.numberOfRows == rows.count + 1, window.title == basename else {
-        throw MenuContractFailure.failed("The log window did not present the complete timestamped file")
-    }
-    let newest = table.rect(ofRow: rows.count)
-    guard !newest.isEmpty, scroll.documentVisibleRect.intersects(newest),
-          !scroll.documentVisibleRect.intersects(table.rect(ofRow: 0)) else {
-        throw MenuContractFailure.failed("LogOpensAtNewest: the newest line at the bottom is not visible on open")
-    }
-    for (row, expected) in [(0, file.path), (1, rows[0]), (128, rows[127]), (320, rows[319])] {
-        guard let field = table.tableView(table, viewFor: table.tableColumns.first, row: row) as? NSTextField,
-              field.stringValue == expected, field.isSelectable, !field.isEditable else {
-            throw MenuContractFailure.failed("The log row \(row) did not show the original selectable text")
-        }
-    }
-    table.scrollRowToVisible(0)
-    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     let previousOrigin = scroll.contentView.bounds.origin
-    flags["activate_log"] = false
-    view.render(text: text.filter { !$0.key.hasPrefix("log_") }, flags: flags)
-    guard table.selectedRow == 0, scroll.contentView.bounds.origin == previousOrigin else {
+    observed.receive(text: menu, flags: [
+        "quit_enabled": true, "toggle_enabled": true, "corner_installed": false, "corner_on": true,
+    ])
+    guard view.showLogItem.title == "Log...", log.selectedRange() == selection,
+          scroll.contentView.bounds.origin == previousOrigin else {
         throw MenuContractFailure.failed("An unrelated render changed the reader's selection or scroll position")
     }
     print("Given a log longer than the viewport, When it opens, Then the newest line is visible")
+    print("Given a read-only log, When a selection crosses a newline, Then copy preserves both lines")
 
     guard !view.windowShouldClose(window), inputs.last == .closeLog else {
         throw MenuContractFailure.failed("Window close must report the typed log dismissal")
     }
     orderInvisible(window)
     defer { window.orderOut(nil) }
-    guard window.isVisible, window.makeFirstResponder(table), window.firstResponder === table else {
+    guard window.isVisible, window.makeFirstResponder(log), window.firstResponder === log else {
         throw MenuContractFailure.failed("The read-only log must take focus before the Escape test")
     }
     let beforeEscape = inputs.count
@@ -169,10 +171,9 @@ func runLogWindowContract(assets: URL) throws {
     guard Array(inputs.dropFirst(beforeEscape)) == [.closeLog], window.isVisible else {
         throw MenuContractFailure.failed("LogEscapeRequestsClose: Escape must emit one CloseLog and wait for Rust")
     }
-    flags["log_visible"] = false
-    view.render(text: text, flags: flags)
-    guard !window.isVisible else {
-        throw MenuContractFailure.failed("The Rust render must hide the dismissed log window")
+    observed.receive(text: [:], flags: ["log_visible": false])
+    guard !window.isVisible, log.string.isEmpty else {
+        throw MenuContractFailure.failed("The Rust render must hide the log and release its text")
     }
     print("Given a focused read-only log, When the window receives Escape, Then it sends CloseLog once")
 }
@@ -310,8 +311,8 @@ func runMenuBarContracts(assets: URL) throws {
         "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
     ].merging(hoverFixtureCopy()) { current, _ in current }
-    let routeFlags = ["terminate": false, "log_visible": false, "quit_enabled": true,
-                      "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
+    let routeFlags = ["terminate": false, "quit_enabled": true,
+                      "toggle_enabled": true, "setup_enabled": true,
                       "corner_installed": false, "corner_on": true]
     routeView.render(text: routeText, flags: routeFlags)
     func routed(_ type: NSEvent.EventType, x: CGFloat = 11, control: Bool = false,
@@ -723,8 +724,8 @@ func runMenuBarContracts(assets: URL) throws {
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
     ].merging(hoverFixtureCopy(protection: "Pending")) { current, _ in current }
-    var flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
-                 "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
+    var flags = ["terminate": false, "quit_enabled": true,
+                 "toggle_enabled": true, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
     let observed = ObservedMenu()
     observed.onTermination = { exits += 1 }
@@ -1049,8 +1050,8 @@ func runStatusHoverContracts(assets: URL) throws {
         "corner_help": "Prevent corner sleep: Install",
         "hover_log_value": logLink, "hover_log_path": logPath,
     ].merging(hoverFixtureCopy()) { current, _ in current }
-    let flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
-                 "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
+    let flags = ["terminate": false, "quit_enabled": true,
+                 "toggle_enabled": true, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
     view.render(text: text, flags: flags)
     let buttonFrame = anchor.convertToScreen(view.button.convert(view.button.bounds, to: nil))
@@ -1394,8 +1395,8 @@ func runInstallerWindowContracts(assets: URL) throws {
         "setup_message": "",
         "setup_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     ].merging(hoverFixtureCopy()) { current, _ in current }
-    var flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
-                 "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
+    var flags = ["terminate": false, "quit_enabled": true,
+                 "toggle_enabled": true, "setup_enabled": true,
                  "corner_installed": false, "corner_on": true]
     view.render(text: text, flags: flags)
     check(view.setupWindow == nil && reads == 0 && openings == 0,
@@ -1657,8 +1658,6 @@ private func runAccessibilitySetupContracts(assets: URL, text: [String: String],
     packet["setup_message"] = ""
     packet["setup_url"] = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     var rendering = flags
-    rendering["log_visible"] = false
-    rendering["activate_log"] = false
     rendering["toggle_enabled"] = true
     setup.render(text: packet, flags: rendering)
     setup.cornerItem.performClick(nil)

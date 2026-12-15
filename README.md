@@ -44,7 +44,7 @@ The dropdown button `Log...` opens the read-only log window. The hover popup sho
 
 The owner writes one private log per run at `~/Library/Logs/AI2ScreenWake/yyyyMMdd{DD}HHmmss_ai2sw.log`. The timestamp uses local 24-hour time. `DD` is `mo`, `tu`, `we`, `th`, `fr`, `sa`, or `su`. The first line gives the full path. Each subsequent line gives one action label and its sequence number, oldest first. The file has no line or byte limit and contains no payload values. A name conflict reports an error and preserves the other file.
 
-The window shows the committed lines and opens at the newest line at the bottom. Open it again to see new entries. The window reads one page at a time. The private binary journal retains its existing size, rotation and replay rules.
+Rust checks the file and reads its committed lines when you open the log. The window opens at the newest line at the bottom. You can select and copy across lines. Close the window to release the displayed text. Open it again to see new entries. The private binary journal keeps its size, rotation and replay rules.
 
 Current readable genus labels have four static typed fields, ending in the verb, such as `Power:Session:Protection:Query` or `Ui:Menu:Presentation:Render`. Compact registry/root/action/instance diagnostics follow separately; no opaque ID is printed per row. One genuine registry-lifetime identity plus checked root ordinals replaces IDs minted for every ordinary root. Real native operation/session/sample identities remain. Old journal rows retain their actual legacy path, explicitly marked `legacy`, without changing stored bytes or replaying protection. IPC negotiates its updated envelope format before controls, refusing older peers explicitly instead of risking mismatched settlement.
 

@@ -1432,37 +1432,21 @@ fn wait_for_growth_observation<T>(
 
 #[when("one run journals 1024 actions between log opens")]
 fn grow_readable_log(world: &mut Ipc) {
-    // Keep the real readable writer. Other cases exercise the binary journal and its rotation.
-    struct GrowthJournal {
-        readable: Mutex<journal_codec::ReadableFile>,
-        uid: u32,
-    }
-    impl ActionJournal for GrowthJournal {
-        fn history(&self) -> Result<JournalHistory, Fault> {
-            Ok(JournalHistory::default())
-        }
-
-        fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
-            self.readable
-                .lock()
-                .unwrap()
-                .append(self.uid, sequence, envelope)?;
-            Ok(JournalAppend::default())
-        }
-
-        fn readable_log(&self) -> Result<Option<ReadableLog>, Fault> {
-            self.readable.lock().unwrap().snapshot(self.uid).map(Some)
-        }
-    }
-
     let started = world.readable_growth_started.unwrap();
     let location = world.location();
-    let path = ai2screenwake_native::identity::readable_log_path_in(&location.directory).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .create(&location.directory)
+        .unwrap();
+    fs::set_permissions(&location.directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = ai2screenwake_native::identity::readable_log_path_in(&location.directory);
+    let mut journal =
+        journal_codec::FileJournal::open_with_readable_log(&location.directory, location.uid, path)
+            .unwrap();
+    journal.sync_binary_data = false;
+    let journal = Arc::new(journal);
     let mut builder = RegistryBuilder::default();
-    builder.journal(Arc::new(GrowthJournal {
-        readable: Mutex::new(journal_codec::ReadableFile::create(&path, location.uid).unwrap()),
-        uid: location.uid,
-    }));
+    builder.journal(journal.clone());
     let bus = builder.build().unwrap();
     let (views, snapshots) = std::sync::mpsc::channel();
     bus.observe_action::<Log::Session::History::Snapshot>(move |view, events| {
@@ -1508,6 +1492,9 @@ fn grow_readable_log(world: &mut Ipc) {
     let between = fs::read_to_string(&path).unwrap();
     assert_eq!(open("the second log open"), path);
     let after = fs::read_to_string(&path).unwrap();
+    let history = journal.history().unwrap();
+    assert_eq!(history.entries.len(), contract::LOG_MEMORY_LIMIT);
+    assert_eq!(history.next_sequence, 1028);
     world.readable_path = Some(path.clone().into());
     world.readable_growth = Some(ReadableGrowth {
         first,
@@ -1601,8 +1588,9 @@ fn stable_readable(world: &mut Ipc) {
 fn unsafe_readable(world: &mut Ipc) {
     readable_query(world);
     let path = std::path::PathBuf::from(observed_readable(world).path);
-    fs::remove_file(&path).unwrap();
-    fs::create_dir(&path).unwrap();
+    let moved = path.with_file_name("moved-readable.log");
+    fs::rename(&path, &moved).unwrap();
+    symlink(moved, &path).unwrap();
     world.readable_path = Some(path);
     readable_query(world);
 }
@@ -1659,7 +1647,16 @@ fn readable_failure(world: &mut Ipc) {
         "a named error must be observed before the failed view"
     );
     assert!(view.get("readable").is_none());
-    assert!(world.readable_path.as_ref().unwrap().is_dir());
+    assert_eq!(view["storage_error"]["fault_code"], "readable_log_symlink");
+    assert!(
+        world
+            .readable_path
+            .as_ref()
+            .unwrap()
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
     let bus = world.server.as_ref().unwrap().actions();
     let sink = Arc::new(Sink::default());
     bus.observe(sink.clone());

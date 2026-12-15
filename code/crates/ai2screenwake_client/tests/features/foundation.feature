@@ -1,5 +1,9 @@
 # foundation.feature Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 Feature: Native-confirmed Actions foundation
+  Scenario: Opening the private log exposes the journaled query in the readable file
+    When an owner with the production journal opens the readable log
+    Then the reported file contains the actual first action
+
   @genus_identity
   Scenario: Ordinary roots reuse one registry identity without sharing a request
     Given a registry with sibling and nested snapshot emissions

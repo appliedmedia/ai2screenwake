@@ -24,6 +24,8 @@ use ai2screenwake_native::{
 use cucumber::{World, given, then, when};
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -122,6 +124,34 @@ impl NativeObserver for Forward {
     }
 }
 
+struct LogWitness {
+    view: Arc<View>,
+    actions: Arc<IpcView>,
+    shown_fault: Arc<Mutex<Option<KvEnvelope>>>,
+}
+
+impl NativeObserver for LogWitness {
+    fn observed(&self, text: HashMap<String, String>, flags: HashMap<String, bool>) {
+        if text.contains_key("log_error") {
+            *self.shown_fault.lock().unwrap() = self
+                .actions
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|entry| {
+                    entry
+                        .payload::<Error::Log::Storage::Occurred>()
+                        .unwrap()
+                        .is_some()
+                })
+                .cloned();
+        }
+        self.view.observed(text, flags);
+    }
+}
+
 /// Actual IOKit/clock/idle calls with an explicitly absent fixture corner capability.
 #[derive(Default)]
 struct AssertionOnlySystemPower {
@@ -171,6 +201,9 @@ struct Menu {
     subscription: Option<Subscription>,
     view: Arc<View>,
     log_query: Arc<Mutex<Option<WeakEmitter>>>,
+    log_actions: Arc<IpcView>,
+    log_shown_fault: Arc<Mutex<Option<KvEnvelope>>>,
+    log_fixture: Option<(tempfile::TempDir, String)>,
     quit: Option<CorrelationId>,
     after_dismiss: usize,
     host: Option<Arc<NativeHost>>,
@@ -363,7 +396,7 @@ fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
     assert_eq!(view.text["hover_protection_value"], "Off");
     assert_eq!(view.text["show_log"], "Log...");
     assert!(!view.text.contains_key("hover_log_path"));
-    assert!(!view.flags["log_visible"]);
+    assert!(!view.flags.contains_key("log_visible"));
 }
 
 #[given("a private menu with a denied optional corner acquisition")]
@@ -3059,7 +3092,15 @@ fn observing(world: &mut Menu) {
         .on::<Power::Session::Protection::Quit>(|_, _| Ok(()))
         .unwrap();
     let bus = builder.build().unwrap();
-    world.subscription = Some(observe_menu(&bus, world.view.clone()));
+    bus.observe(world.log_actions.clone());
+    world.subscription = Some(observe_menu(
+        &bus,
+        Arc::new(LogWitness {
+            view: world.view.clone(),
+            actions: world.log_actions.clone(),
+            shown_fault: world.log_shown_fault.clone(),
+        }),
+    ));
     let query = world.log_query.clone();
     bus.observe_action::<Log::Session::History::Query>(move |_, events| {
         *query.lock().unwrap() = Some(events.downgrade());
@@ -3589,8 +3630,7 @@ fn safe_telemetry_error(world: &Menu) -> Ui::Projection {
     assert!(view.text["accessibility"].contains(&view.text["error"]));
     error_face(&view);
     assert!(!view.flags["terminate"]);
-    assert!(!view.flags["log_visible"]);
-    assert!(!view.flags["activate_log"]);
+    assert!(!view.flags.contains_key("log_visible"));
     assert_eq!(
         world.control_count.load(Ordering::SeqCst),
         world.controls_before_fault
@@ -3625,8 +3665,46 @@ fn log(world: &mut Menu) {
         .emit::<Log::Session::History::Query>(Empty {});
 }
 
-#[when("its readable snapshot supplies a timestamped absolute path")]
-fn named_readable_snapshot(world: &mut Menu) {
+#[when(expr = "its readable snapshot describes a {word} file")]
+fn named_readable_snapshot(world: &mut Menu, condition: String) {
+    let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("20261117tu100720_ai2sw.log");
+    let content = format!(
+        "{}\n0  Log:Session:History:Query\n1  Log:Session:History:Snapshot\n",
+        path.display()
+    );
+    let bytes: &[u8] = match condition.as_str() {
+        "empty" => b"",
+        "unterminated" => b"last line without a newline",
+        "invalid-utf8" => b"invalid \xFF\n",
+        _ => content.as_bytes(),
+    };
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    let extent = match condition.as_str() {
+        "short" => metadata.len() + 1,
+        _ => metadata.len(),
+    };
+    let inode = match condition.as_str() {
+        "wrong-identity" => metadata.ino() + 1,
+        _ => metadata.ino(),
+    };
+    match condition.as_str() {
+        "missing" => fs::remove_file(&path).unwrap(),
+        "symlink" => {
+            let original = path.with_file_name("original.log");
+            fs::rename(&path, &original).unwrap();
+            symlink(original, &path).unwrap();
+        }
+        _ => {}
+    }
+    world.log_fixture = Some((directory, content));
     world
         .log_query
         .lock()
@@ -3637,76 +3715,125 @@ fn named_readable_snapshot(world: &mut Menu) {
         .unwrap()
         .emit::<Log::Session::History::Snapshot>(LogSnapshot {
             readable: Some(ReadableLog {
-                path: "/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log".into(),
-                bytes: 512,
-                device: 7,
-                inode: 10,
+                path: path.to_str().unwrap().into(),
+                bytes: extent,
+                device: metadata.dev(),
+                inode,
             }),
             ..Default::default()
         });
 }
 
-#[then("the viewer opens with only the file identity and committed size")]
+#[then("the viewer receives only the checked file text and title")]
 fn projected_log_file(world: &mut Menu) {
     let view = last(world);
     assert_eq!(
-        view.text["log_path"],
-        "/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log"
+        view.text.get("log_text"),
+        Some(&world.log_fixture.as_ref().unwrap().1),
+        "the Rust observer must send the checked log text"
     );
-    assert_eq!(view.text["log_bytes"], "512");
-    assert_eq!(view.text["log_device"], "7");
-    assert_eq!(view.text["log_inode"], "10");
+    assert_eq!(view.text["log_title"], "20261117tu100720_ai2sw.log");
+    assert!(!view.text.contains_key("status") && !view.text.contains_key("log_path"));
+    assert!(view.flags["log_visible"]);
+    assert!(world.log_actions.0.lock().unwrap().iter().all(|entry| {
+        serde_json::to_value(entry)
+            .unwrap()
+            .get("log_text")
+            .is_none()
+    }));
+}
+
+#[then(expr = "a {word} read error for that query precedes the safe log-only view")]
+fn correlated_log_read_error(world: &mut Menu, reason: String) {
+    let error = world.log_shown_fault.lock().unwrap();
+    let entry = error
+        .as_ref()
+        .expect("the log error must be dispatched before presenting the failed view");
+    let fault = entry
+        .payload::<Error::Log::Storage::Occurred>()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fault.fault_code, format!("readable_log_read_{reason}"));
+    let entries = world.log_actions.0.lock().unwrap();
+    let query = entries
+        .iter()
+        .find(|action| {
+            action
+                .payload::<Log::Session::History::Query>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap();
+    assert_eq!(query.correlation().unwrap(), entry.correlation().unwrap());
+    let rendered = serde_json::to_value(query).unwrap();
+    assert_eq!(fault.failed_genus.as_deref(), rendered["_genus"].as_str());
+    let view = last(world);
+    assert_eq!(view.text["log_error"], "The log could not be read.");
+    assert!(!view.text.contains_key("status") && !view.text.contains_key("log_path"));
     assert!(!view.text.contains_key("log_text"));
-    assert!(view.flags["log_visible"] && view.flags["activate_log"]);
 }
 
 #[then("the log opens without embedding diagnostic text in the projection")]
 fn redacted_log(world: &mut Menu) {
     let view = last(world);
-    assert!(view.flags["log_visible"] && view.flags["activate_log"]);
+    assert!(view.flags["log_visible"]);
     assert!(!view.text.contains_key("log_text"));
+    assert!(!view.text.contains_key("status"));
     assert!(view.text.values().all(|value| !value.contains("private")));
 }
 
 #[then("the log stays visible without resending the file or reactivating the window")]
 fn no_focus_steal(world: &mut Menu) {
-    let view = last(world);
-    assert!(view.flags["log_visible"]);
-    assert_eq!(view.flags.get("activate_log"), Some(&false));
+    let views = world.view.0.lock().unwrap();
+    let view = views.last().unwrap();
+    let active_log = views
+        .iter()
+        .rev()
+        .find_map(|view| view.flags.get("log_visible"));
+    assert_eq!(active_log, Some(&true));
+    assert!(!view.flags.contains_key("log_visible"));
     assert!(!view.text.contains_key("log_path") && !view.text.contains_key("log_text"));
 }
 
 #[when("the canonical log snapshot reports a storage fault")]
 fn storage_fault(world: &mut Menu) {
     log(world);
-    world
+    let query = world
         .log_query
         .lock()
         .unwrap()
         .as_ref()
         .unwrap()
         .upgrade()
-        .unwrap()
-        .emit::<Log::Session::History::Snapshot>(LogSnapshot {
-            storage_error: Some(Fault::new(
-                "test_storage",
-                "private disk path and native error chain",
-                true,
-            )),
-            ..Default::default()
-        });
+        .unwrap();
+    let fault = Fault::new(
+        "test_storage",
+        "private disk path and native error chain",
+        true,
+    );
+    query.error::<Error::Log::Storage::Occurred>(fault.clone());
+    query.emit::<Log::Session::History::Snapshot>(LogSnapshot {
+        storage_error: Some(fault),
+        ..Default::default()
+    });
 }
 
 #[then("the log warns about unsaved history while preserving On and privacy")]
 fn unhealthy_warning(world: &mut Menu) {
-    let view = last(world);
-    assert!(view.flags["log_visible"]);
-    assert!(view.text["log_error"].contains("could not be saved"));
-    assert!(!view.text["error"].is_empty());
-    assert!(!view.text["log_error"].contains("private"));
-    assert!(!view.text["error"].contains("private"));
-    error_face(&view);
-    assert!(view.text["accessibility"].contains("Observed protection: On"));
+    let views = world.view.0.lock().unwrap();
+    let log = views.last().unwrap();
+    let menu = views
+        .iter()
+        .rev()
+        .find(|view| view.text.contains_key("status"))
+        .unwrap();
+    assert!(log.flags["log_visible"]);
+    assert!(log.text["log_error"].contains("could not be saved"));
+    assert!(!menu.text["error"].is_empty());
+    assert!(!log.text["log_error"].contains("private"));
+    assert!(!menu.text["error"].contains("private"));
+    error_face(menu);
+    assert!(menu.text["accessibility"].contains("Observed protection: On"));
 }
 
 #[when("the log is dismissed twice")]
@@ -3726,10 +3853,17 @@ fn dismiss(world: &mut Menu) {
 
 #[then("it is closed once without changing the observed On state")]
 fn closed_once(world: &mut Menu) {
-    assert_eq!(world.view.0.lock().unwrap().len(), world.after_dismiss);
-    let view = last(world);
-    assert!(!view.flags["log_visible"]);
-    assert_eq!(view.text["status"], "Mode: No Sleep");
+    let views = world.view.0.lock().unwrap();
+    assert_eq!(views.len(), world.after_dismiss);
+    let closed = views.last().unwrap();
+    assert!(!closed.flags["log_visible"]);
+    assert!(closed.text.is_empty());
+    let menu = views
+        .iter()
+        .rev()
+        .find(|view| view.text.contains_key("status"))
+        .unwrap();
+    assert_eq!(menu.text["status"], "Mode: No Sleep");
 }
 
 #[when("the old log query emits a late snapshot")]
@@ -3749,7 +3883,6 @@ fn late_log(world: &mut Menu) {
 fn late_stays_closed(world: &mut Menu) {
     let view = last(world);
     assert!(!view.flags["log_visible"]);
-    assert!(!view.flags["activate_log"]);
 }
 
 #[when("the generated observation token is dropped")]
@@ -3959,11 +4092,19 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
 
 #[then("the hover panel names the existing owner log without journaling its path")]
 fn upcoming_hover_log(world: &mut Menu) {
-    let view = last(world);
+    let views = wait_view(&world.view, |frames| {
+        frames
+            .iter()
+            .any(|frame| frame.text.contains_key("hover_log_path"))
+    });
+    let view = views
+        .iter()
+        .find(|frame| frame.text.contains_key("hover_log_path"))
+        .unwrap();
     let path = view
         .text
         .get("hover_log_path")
-        .expect("an admitted owner must project its upcoming log path");
+        .expect("an admitted owner must project its verified log path");
     let owner = world.endpoint.as_ref().unwrap().parent().unwrap();
     let path = std::path::Path::new(path);
     let expected_directory = owner
@@ -3978,7 +4119,7 @@ fn upcoming_hover_log(world: &mut Menu) {
     );
     assert!(name.ends_with("_ai2sw.log"));
     assert!(path.is_file());
-    assert!(!view.flags["log_visible"]);
+    assert!(!view.flags.contains_key("log_visible"));
     let journal = std::fs::read(owner.join("actions.journal")).unwrap();
     let private_path = path.as_os_str().as_encoded_bytes();
     assert!(
@@ -3992,7 +4133,9 @@ fn upcoming_hover_log(world: &mut Menu) {
 fn actual_show_log(world: &mut Menu) {
     world.host.as_ref().unwrap().emit(NativeIntent::ShowLog);
     wait_view(&world.view, |frames| {
-        frames.iter().any(|frame| frame.flags["activate_log"])
+        frames
+            .iter()
+            .any(|frame| frame.flags.get("log_visible") == Some(&true))
     });
 }
 
@@ -4001,26 +4144,61 @@ fn actual_hover_log_export(world: &mut Menu) {
     let frames = world.view.0.lock().unwrap();
     let upcoming = frames
         .iter()
-        .find(|frame| frame.flags["toggle_enabled"])
+        .find(|frame| frame.text.contains_key("hover_log_path"))
         .unwrap();
     let viewer = frames
         .iter()
-        .find(|frame| frame.flags["activate_log"])
+        .find(|frame| frame.flags.get("log_visible") == Some(&true))
         .unwrap();
     let path = &upcoming.text["hover_log_path"];
-    assert_eq!(&viewer.text["hover_log_path"], path);
-    assert_eq!(&viewer.text["log_path"], path);
-    assert!(!viewer.text.contains_key("log_text"));
-    let bytes: usize = viewer.text["log_bytes"].parse().unwrap();
+    assert!(!viewer.text.contains_key("hover_log_path"));
+    assert!(!viewer.text.contains_key("status"));
+    let document = &viewer.text["log_text"];
     let log = std::fs::read_to_string(path).unwrap();
-    assert_eq!(log.lines().next(), Some(path.as_str()));
+    assert!(log.starts_with(document));
+    assert_eq!(document.lines().next(), Some(path.as_str()));
     assert!(
-        log[..bytes]
+        document
             .lines()
             .last()
             .unwrap()
             .contains("Log:Session:History:Query")
     );
+}
+
+#[when("the readable path is replaced with a link to the same file and opened again")]
+fn replace_hover_log(world: &mut Menu) {
+    let views = world.view.0.lock().unwrap();
+    let path = std::path::PathBuf::from(
+        views
+            .iter()
+            .find_map(|view| view.text.get("hover_log_path"))
+            .unwrap(),
+    );
+    let start = views.len();
+    drop(views);
+    let moved = path.with_file_name("moved-readable.log");
+    fs::rename(&path, &moved).unwrap();
+    symlink(moved, path).unwrap();
+    world.host.as_ref().unwrap().emit(NativeIntent::ShowLog);
+    wait_view(&world.view, |frames| {
+        let new = &frames[start..];
+        new.iter().any(|frame| frame.text.contains_key("log_error"))
+            && new.iter().any(|frame| frame.text.contains_key("status"))
+    });
+}
+
+#[then("the hover menu no longer names the refused file")]
+fn refused_hover_log(world: &mut Menu) {
+    let views = world.view.0.lock().unwrap();
+    let menu = views
+        .iter()
+        .rev()
+        .find(|view| view.text.contains_key("status"))
+        .unwrap();
+    assert!(!menu.text.contains_key("hover_log_path"));
+    assert!(!menu.text.contains_key("hover_log_value"));
+    assert_eq!(menu.text["hover_log_label"], "Log:");
 }
 
 #[when("its typed primary toggle is emitted")]
@@ -4134,7 +4312,12 @@ fn real_cleaned(world: &mut Menu) {
     let tail = &frames[world.quit_index..];
     let off = tail
         .iter()
-        .position(|f| f.text.get("status").is_some_and(|s| s == "Mode: Can Sleep"))
+        .position(|f| {
+            f.text.get("status").is_some_and(|s| s == "Mode: Can Sleep")
+                || f.text
+                    .get("accessibility")
+                    .is_some_and(|s| s.contains("Observed protection: Off."))
+        })
         .unwrap();
     let terminate = tail
         .iter()

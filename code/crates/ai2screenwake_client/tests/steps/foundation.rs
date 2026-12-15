@@ -1,12 +1,13 @@
 // foundation.rs Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 //! Executable requirements at the canonical projection and Actions boundaries.
 
+use ai2screenwake_client::contract;
 use ai2screenwake_client::{
     contract::{
         ActionJournal, Apply, AssertionsObserved, ClockSample, Emitter, Empty, Error, Fault,
         IdleObserved, IdleRequest, JournalAppend, JournalHistory, KvEnvelope, Log, Minutes,
-        ObservationSink, Outcome, Power, ReadableLogFormatter, Registry, RegistryBuilder, State,
-        Status,
+        ObservationSink, Outcome, Power, ReadableLog, ReadableLogFormatter, Registry,
+        RegistryBuilder, State, Status,
     },
     runtime::start,
 };
@@ -17,6 +18,10 @@ use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+#[path = "../../src/action_log.rs"]
+mod journal_codec;
 
 #[derive(Default, World)]
 struct Foundation {
@@ -28,6 +33,7 @@ struct Foundation {
     second: Arc<RecordingSink>,
     startup_failed: bool,
     invalid_minutes_rejected: bool,
+    opened_log: Option<(tempfile::TempDir, ReadableLog)>,
     disposed_faults: Vec<bool>,
     malformed_roots: Vec<bool>,
 }
@@ -414,6 +420,48 @@ fn sample_error(world: &mut Foundation) {
 #[when("the native UI requests the log view")]
 fn log_request(world: &mut Foundation) {
     world.bus().emit::<Log::Session::History::Query>(Empty {});
+}
+
+#[when("an owner with the production journal opens the readable log")]
+fn open_production_log(world: &mut Foundation) {
+    let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    let readable = path.join("sanity.log");
+    let journal = journal_codec::FileJournal::open_with_readable_log(
+        &path,
+        unsafe { libc::geteuid() },
+        Ok(readable),
+    )
+    .unwrap();
+    let mut builder = RegistryBuilder::default();
+    builder.journal(Arc::new(journal));
+    let bus = builder.build().unwrap();
+    let (send, received) = std::sync::mpsc::channel();
+    bus.observe_action::<Log::Session::History::Snapshot>(move |result, _| {
+        let _ = send.send(result);
+    });
+    bus.emit::<Log::Session::History::Query>(Empty {});
+    let snapshot = received
+        .recv_timeout(Duration::from_secs(120))
+        .expect("the owner did not observe the log open");
+    assert!(snapshot.storage_error.is_none(), "{snapshot:?}");
+    world.opened_log = Some((directory, snapshot.readable.unwrap()));
+}
+
+#[then("the reported file contains the actual first action")]
+fn first_readable_action(world: &mut Foundation) {
+    let (_, file) = world.opened_log.as_ref().unwrap();
+    let text = fs::read_to_string(&file.path).unwrap();
+    let mut lines = text[..usize::try_from(file.bytes).unwrap()].lines();
+    assert_eq!(lines.next(), Some(file.path.as_str()));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("0  Log:Session:History:Query  [registry 1,")
+    );
+    assert!(lines.next().is_none());
 }
 
 #[when("an owner is started without native collaborators")]

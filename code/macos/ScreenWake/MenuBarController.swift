@@ -354,159 +354,6 @@ private final class StatusHoverPanel: NSPanel {
     }
 }
 
-struct LogFileSnapshot: Sendable {
-    let path: String
-    let bytes: UInt64
-    let device: UInt64
-    let inode: UInt64
-}
-
-enum LogFileReadError: Error {
-    case unsafeFile, incompleteFile
-}
-
-struct LogFileIndex: Sendable {
-    static let rowsPerPage = 128
-    private let file: FileHandle
-    private let bytes: UInt64
-    private let offsets: [UInt64]
-    let rowCount: Int
-    let longestRow: Int
-
-    init(_ snapshot: LogFileSnapshot) throws {
-        let descriptor = Darwin.open(snapshot.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
-        guard descriptor >= 0 else { throw LogFileReadError.unsafeFile }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_mode & 0o7777 == 0o600, info.st_uid == geteuid(), info.st_nlink == 1,
-              UInt64(truncatingIfNeeded: info.st_dev) == snapshot.device, info.st_ino == snapshot.inode,
-              info.st_size >= 0, UInt64(info.st_size) >= snapshot.bytes else {
-            throw LogFileReadError.unsafeFile
-        }
-        var offsets: [UInt64] = [0]
-        var position: UInt64 = 0
-        var lineEnd: UInt64 = 0
-        var count = 0
-        var longest = 0
-        while position < snapshot.bytes {
-            try Task.checkCancellation()
-            guard let chunk = try file.read(upToCount: Int(min(snapshot.bytes - position, 16_384))),
-                  !chunk.isEmpty else { throw LogFileReadError.incompleteFile }
-            for (index, byte) in chunk.enumerated() where byte == 10 {
-                let end = position + UInt64(index + 1)
-                longest = max(longest, Int(end - lineEnd) - 1)
-                lineEnd = end
-                count += 1
-                if count.isMultiple(of: Self.rowsPerPage) && end < snapshot.bytes {
-                    offsets.append(end)
-                }
-            }
-            position += UInt64(chunk.count)
-        }
-        guard count > 0, lineEnd == snapshot.bytes else { throw LogFileReadError.incompleteFile }
-        self.file = file
-        self.bytes = snapshot.bytes
-        self.offsets = offsets
-        rowCount = count
-        longestRow = longest
-    }
-
-    func readPage(_ page: Int) throws -> [Substring] {
-        let start = offsets[page]
-        let end = page + 1 < offsets.count ? offsets[page + 1] : bytes
-        try file.seek(toOffset: start)
-        let count = Int(end - start)
-        var data = Data()
-        while data.count < count {
-            guard let chunk = try file.read(upToCount: count - data.count), !chunk.isEmpty else {
-                throw LogFileReadError.incompleteFile
-            }
-            data.append(chunk)
-        }
-        guard data.last == 10, let text = String(data: data, encoding: .utf8) else {
-            throw LogFileReadError.incompleteFile
-        }
-        return Array(text.split(separator: "\n", omittingEmptySubsequences: false).dropLast())
-    }
-}
-
-@MainActor
-final class LogTable: NSTableView, NSTableViewDataSource, NSTableViewDelegate {
-    private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Log"))
-    private let logFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    private let reportFailure: () -> Void
-    private var index: LogFileIndex?
-    private var message: String?
-    private var page = -1
-    private var rows: [Substring] = []
-    private var failed = false
-
-    init(reportFailure: @escaping () -> Void) {
-        self.reportFailure = reportFailure
-        super.init(frame: .zero)
-        headerView = nil
-        style = .plain
-        columnAutoresizingStyle = .noColumnAutoresizing
-        column.isEditable = false
-        column.maxWidth = .greatestFiniteMagnitude
-        column.width = 600
-        rowHeight = ceil(logFont.ascender - logFont.descender + 4)
-        addTableColumn(column)
-        setAccessibilityLabel("Action log")
-        dataSource = self
-        delegate = self
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func display(index: LogFileIndex?, message: String?) {
-        self.index = index
-        self.message = message
-        page = -1
-        rows.removeAll()
-        failed = false
-        column.width = max(600, CGFloat(index?.longestRow ?? 0) * logFont.maximumAdvancement.width + 12)
-        deselectAll(nil)
-        reloadData()
-        if numberOfRows > 0 { scrollRowToVisible(numberOfRows - 1) }
-    }
-
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        index?.rowCount ?? (message == nil ? 0 : 1)
-    }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let identifier = NSUserInterfaceItemIdentifier("LogLine")
-        let field = makeView(withIdentifier: identifier, owner: self) as? NSTextField
-            ?? NSTextField(labelWithString: "")
-        field.identifier = identifier
-        field.font = logFont
-        field.isSelectable = true
-        field.lineBreakMode = .byClipping
-        if let index, !failed {
-            let requested = row / LogFileIndex.rowsPerPage
-            do {
-                if page != requested {
-                    rows = try index.readPage(requested)
-                    page = requested
-                }
-                let offset = row % LogFileIndex.rowsPerPage
-                guard rows.indices.contains(offset) else { throw LogFileReadError.incompleteFile }
-                field.stringValue = String(rows[offset])
-            } catch {
-                failed = true
-                field.stringValue = "The log could not be read."
-                reportFailure()
-            }
-        } else {
-            field.stringValue = failed ? "The log could not be read." : (message ?? "")
-        }
-        return field
-    }
-}
-
 @MainActor
 final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private enum HoverQuit { case requested, admitted }
@@ -559,8 +406,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
     private(set) var logWindow: NSWindow?
-    private(set) var logTable: LogTable?
-    private var logLoad: Task<Void, Never>?
+    private(set) var logTextView: NSTextView?
     private(set) var setupWindow: NSWindow?
     private(set) var setupIcon: ApplicationIconDragView?
     private(set) var setupInstruction: NSTextField?
@@ -984,6 +830,18 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             terminate()
             return
         }
+        if let logVisible = flags["log_visible"] {
+            if logVisible {
+                guard let title = text["log_title"], let body = text["log_text"] ?? text["log_error"] else {
+                    emit(.rendererFailed)
+                    return
+                }
+                presentLog(title: title, body: body, notice: text["log_text"] == nil ? nil : text["log_error"])
+            } else {
+                hideLog()
+            }
+            return
+        }
         guard let status = text["status"], let asset = text["icon_asset"], let previewAsset = text["preview_asset"],
               let badge = text["badge"], let accessible = text["accessibility"],
               let showLog = text["show_log"], let quit = text["quit"], let openMenu = text["open_menu"],
@@ -991,8 +849,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
               let version = text["version"], let infoLabel = text["info_label"],
               let infoHelp = text["info_help"],
               text["error"] != nil, let tooltip = text["tooltip"],
-              let logVisible = flags["log_visible"], let quitEnabled = flags["quit_enabled"],
-              let toggleEnabled = flags["toggle_enabled"], let activateLog = flags["activate_log"]
+              let quitEnabled = flags["quit_enabled"], let toggleEnabled = flags["toggle_enabled"]
         else {
             emit(.rendererFailed)
             return
@@ -1092,11 +949,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 return
             }
             emit(openURL(url) ? .infoOpened : .infoFailed)
-        }
-        if logVisible && activateLog {
-            openLog(text)
-        } else if !logVisible {
-            hideLog()
         }
         if flags["setup_visible"] == true {
             presentSetup(text: text, open: flags["open_setup"] == true, delivery: setup)
@@ -1211,52 +1063,12 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openLog(_ text: [String: String]) {
-        logLoad?.cancel()
-        logLoad = nil
-        let notice = text["log_error"]
-        guard let path = text["log_path"] else {
-            presentLog(title: "ai2sw.log", index: nil, notice: notice ?? "No readable log is available.")
-            return
-        }
-        let title = (path as NSString).lastPathComponent
-        guard let bytes = text["log_bytes"].flatMap(UInt64.init),
-              let device = text["log_device"].flatMap(UInt64.init),
-              let inode = text["log_inode"].flatMap(UInt64.init) else {
-            emit(.logReadFailed)
-            presentLog(title: title, index: nil, notice: "The log could not be read.")
-            return
-        }
-        let snapshot = LogFileSnapshot(path: path, bytes: bytes, device: device, inode: inode)
-        let work = Task.detached(priority: .userInitiated) { try LogFileIndex(snapshot) }
-        logLoad = Task { [weak self] in
-            let result = await withTaskCancellationHandler {
-                await work.result
-            } onCancel: {
-                work.cancel()
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.logLoad = nil
-            switch result {
-            case .success(let index):
-                self.presentLog(title: title, index: index, notice: notice)
-            case .failure:
-                self.emit(.logReadFailed)
-                self.presentLog(title: title, index: nil, notice: "The log could not be read.")
-            }
-        }
-    }
-
     private func hideLog() {
-        logLoad?.cancel()
-        logLoad = nil
         logWindow?.orderOut(nil)
-        if logTable?.numberOfRows ?? 0 > 0 {
-            logTable?.display(index: nil, message: nil)
-        }
+        logTextView?.string = ""
     }
 
-    private func presentLog(title: String, index: LogFileIndex?, notice: String?) {
+    private func presentLog(title: String, body: String, notice: String?) {
         if logWindow == nil {
             let window = EscapeCloseWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
@@ -1268,16 +1080,27 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
             scroll.autoresizingMask = [.width, .height]
             scroll.hasVerticalScroller = true
-            scroll.hasHorizontalScroller = true
-            let table = LogTable { [weak self] in self?.emit(.logReadFailed) }
-            scroll.documentView = table
+            let view = NSTextView(frame: scroll.bounds)
+            view.isEditable = false
+            view.isSelectable = true
+            view.isRichText = false
+            view.isVerticallyResizable = true
+            view.autoresizingMask = [.width]
+            view.textContainer?.widthTracksTextView = true
+            view.layoutManager?.allowsNonContiguousLayout = true
+            view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            view.setAccessibilityLabel("Action log")
+            scroll.documentView = view
             window.contentView = scroll
             logWindow = window
-            logTable = table
+            logTextView = view
         }
         logWindow?.title = title
-        logWindow?.subtitle = index == nil ? "" : (notice ?? "")
-        logTable?.display(index: index, message: index == nil ? notice : nil)
+        logWindow?.subtitle = notice ?? ""
+        logTextView?.string = body
+        let end = NSRange(location: (body as NSString).length, length: 0)
+        logTextView?.setSelectedRange(end)
+        logTextView?.scrollRangeToVisible(end)
         if displaySurfaces {
             if #available(macOS 14.0, *) {
                 NSApplication.shared.activate()
@@ -1296,8 +1119,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 emit(.closeSetup(session: session))
             }
         } else if sender === logWindow {
-            logLoad?.cancel()
-            logLoad = nil
             emit(.closeLog)
         }
         return false
