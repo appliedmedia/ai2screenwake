@@ -38,6 +38,8 @@ Source worker `task_38f7a41bbd61` used baseline `mod:c60+s65='copilot:gpt-5.6-te
 
 The regression tests first ran on production source `a612bf1`. Both old labels failed their checks. The long-run check found 207 bytes before the second open and 17,677 bytes after it. The AppKit check compiled and failed because the newest line was outside the viewport. The worker retained the four results in `target/log-append/`.
 
+Pre-triad check `1797313263533-43805` at `710ccea` exited 1 after 134.16 seconds. The growth test reached its five-second wait limit before the last append. The test now uses the real readable writer without a binary file. Other IPC cases still test the binary journal. The growth test waits for the last append and records elapsed time without a speed check.
+
 ### U16 delivery
 
 PR #16 merged at `2026-12-13T01:19:23Z` (`2026-12-12 17:19:23 PST`) as `8b4061d`. Before merge, `47fd3fc` matched `validated_final_sha`. The coordinator fast-forwarded canonical `main`. Orca removed the U16 worktree and branch. GitHub retained only `main`.

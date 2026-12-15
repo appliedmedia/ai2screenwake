@@ -198,7 +198,7 @@ enum Readable {
 }
 
 /// One exclusive file descriptor for the life of the run.
-struct ReadableFile {
+pub(crate) struct ReadableFile {
     path: String,
     file: File,
     bytes: u64,
@@ -276,7 +276,7 @@ fn readable_parent(path: &Path, uid: u32, create: bool) -> Result<(File, CString
 
 impl ReadableFile {
     /// Claim the run's timestamped name without opening or replacing an existing file.
-    fn create(path: &Path, uid: u32) -> Result<Self, Fault> {
+    pub(crate) fn create(path: &Path, uid: u32) -> Result<Self, Fault> {
         let absolute = path.to_str().ok_or_else(readable_unsafe)?;
         if absolute.contains(['\r', '\n']) {
             return Err(readable_unsafe());
@@ -302,7 +302,12 @@ impl ReadableFile {
     }
 
     /// Append exactly one metadata line, never an older journal record or payload.
-    fn append(&mut self, uid: u32, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
+    pub(crate) fn append(
+        &mut self,
+        uid: u32,
+        sequence: u64,
+        envelope: &KvEnvelope,
+    ) -> Result<(), Fault> {
         let metadata = self.file.metadata().map_err(readable_io)?;
         if !private_file(&metadata, uid) || metadata.len() != self.bytes {
             return Err(readable_unsafe());
@@ -314,7 +319,7 @@ impl ReadableFile {
     }
 
     /// Verify that the name still opens the original private file.
-    fn snapshot(&self, uid: u32) -> Result<ReadableLog, Fault> {
+    pub(crate) fn snapshot(&self, uid: u32) -> Result<ReadableLog, Fault> {
         let (directory, name) = readable_parent(Path::new(&self.path), uid, false)?;
         let named = open_readable_at(&directory, &name, libc::O_RDONLY)
             .and_then(|file| file.metadata())

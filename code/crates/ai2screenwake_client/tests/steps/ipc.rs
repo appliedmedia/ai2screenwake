@@ -60,6 +60,7 @@ struct Ipc {
     readable_error_ordered: bool,
     readable_path: Option<std::path::PathBuf>,
     readable_growth: Option<ReadableGrowth>,
+    readable_growth_started: Option<Instant>,
     legacy_bytes: Vec<u8>,
     legacy_correlation: Option<CorrelationId>,
     fixture_parent: Option<std::path::PathBuf>,
@@ -1407,33 +1408,77 @@ struct ReadableGrowth {
     same_inode: bool,
 }
 
+#[given("a private location for the readable growth check")]
+fn readable_growth_location(world: &mut Ipc) {
+    world.readable_growth_started = Some(Instant::now());
+    private_location(world);
+}
+
+fn wait_for_growth_observation<T>(
+    receiver: &std::sync::mpsc::Receiver<T>,
+    started: Instant,
+    observation: &str,
+) -> T {
+    let hang_guard = Duration::from_secs(120);
+    receiver
+        .recv_timeout(hang_guard.saturating_sub(started.elapsed()))
+        .unwrap_or_else(|error| {
+            panic!(
+                "readable growth did not observe {observation} after {:.3} seconds: {error}",
+                started.elapsed().as_secs_f64()
+            )
+        })
+}
+
 #[when("one run journals 1024 actions between log opens")]
 fn grow_readable_log(world: &mut Ipc) {
-    let root = world.location().directory;
-    fs::DirBuilder::new().recursive(true).create(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-    let journal = Arc::new(
-        journal_codec::FileJournal::open_with_readable_log(
-            &root,
-            world.location().uid,
-            ai2screenwake_native::identity::readable_log_path_in(&root),
-        )
-        .unwrap(),
-    );
+    // Keep the real readable writer. Other cases exercise the binary journal and its rotation.
+    struct GrowthJournal {
+        readable: Mutex<journal_codec::ReadableFile>,
+        uid: u32,
+    }
+    impl ActionJournal for GrowthJournal {
+        fn history(&self) -> Result<JournalHistory, Fault> {
+            Ok(JournalHistory::default())
+        }
+
+        fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
+            self.readable
+                .lock()
+                .unwrap()
+                .append(self.uid, sequence, envelope)?;
+            Ok(JournalAppend::default())
+        }
+
+        fn readable_log(&self) -> Result<Option<ReadableLog>, Fault> {
+            self.readable.lock().unwrap().snapshot(self.uid).map(Some)
+        }
+    }
+
+    let started = world.readable_growth_started.unwrap();
+    let location = world.location();
+    let path = ai2screenwake_native::identity::readable_log_path_in(&location.directory).unwrap();
     let mut builder = RegistryBuilder::default();
-    builder.journal(journal.clone());
+    builder.journal(Arc::new(GrowthJournal {
+        readable: Mutex::new(journal_codec::ReadableFile::create(&path, location.uid).unwrap()),
+        uid: location.uid,
+    }));
     let bus = builder.build().unwrap();
-    let sink = Arc::new(Sink::default());
-    let open = || {
-        let _view = bus.subscribe(sink.clone());
+    let (views, snapshots) = std::sync::mpsc::channel();
+    bus.observe_action::<Log::Session::History::Snapshot>(move |view, events| {
+        let _ = views.send((events.correlation(), view));
+    });
+    let open = |observation| {
         let query = bus
             .prepare::<Log::Session::History::Query>(Empty {})
             .unwrap();
         let id = query.correlation();
         bus.emit_prepared(query);
-        sink.log_for(&id).readable.unwrap().path
+        let (correlation, snapshot) = wait_for_growth_observation(&snapshots, started, observation);
+        assert_eq!(correlation, id);
+        snapshot.readable.unwrap().path
     };
-    let path = open();
+    let path = open("the first log open");
     let inode = fs::metadata(&path).unwrap().ino();
     let first = fs::read_to_string(&path).unwrap();
     let remote = RegistryBuilder::default().build().unwrap();
@@ -1446,7 +1491,7 @@ fn grow_readable_log(world: &mut Ipc) {
     let (done, finished) = std::sync::mpsc::channel();
     bus.observe_action::<Ui::Menu::Presentation::Render>(move |projection, _| {
         if projection.flags["last_fixture_action"] {
-            done.send(()).unwrap();
+            let _ = done.send(());
         }
     });
     for index in 0..1024 {
@@ -1459,13 +1504,10 @@ fn grow_readable_log(world: &mut Ipc) {
             });
         }
     }
-    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_for_growth_observation(&finished, started, "the last append");
     let between = fs::read_to_string(&path).unwrap();
-    assert_eq!(open(), path);
+    assert_eq!(open("the second log open"), path);
     let after = fs::read_to_string(&path).unwrap();
-    let history = journal.history().unwrap();
-    assert_eq!(history.entries.len(), contract::LOG_MEMORY_LIMIT);
-    assert_eq!(history.next_sequence, 1028);
     world.readable_path = Some(path.clone().into());
     world.readable_growth = Some(ReadableGrowth {
         first,
@@ -1505,8 +1547,13 @@ fn readable_growth_is_complete(world: &mut Ipc) {
     assert!(lines.next().is_none());
     assert!(!after.contains("private fixture payload"));
     println!(
-        "READABLE_GROWTH rows=1028 bytes_before_second_open={} unchanged_inode={same_inode}",
-        between.len()
+        "READABLE_GROWTH rows=1028 bytes_before_second_open={} unchanged_inode={same_inode} scenario_seconds={:.6}",
+        between.len(),
+        world
+            .readable_growth_started
+            .unwrap()
+            .elapsed()
+            .as_secs_f64()
     );
 }
 

@@ -44,7 +44,7 @@ Feature: Private framed shared-owner transport
 
   @readable_growth
   Scenario: A long owner run keeps every readable entry between log opens
-    Given a private location without an owner
+    Given a private location for the readable growth check
     When one run journals 1024 actions between log opens
     Then its log already has every entry in append order and keeps growing in place
 
