@@ -18,7 +18,9 @@ use std::{
 };
 
 mod shutdown;
-use shutdown::{Signals, deliver_after_disposal, observe_cleanup, shutdown_retry};
+use shutdown::{
+    Signals, deliver_after_disposal, observe_cleanup, report_log_read_failure, shutdown_retry,
+};
 
 const PREVIEW_INPUT_LIMIT: usize = 32;
 
@@ -45,6 +47,8 @@ pub enum NativeIntent {
     ShowLog,
     /// Dismiss only the auxiliary read-only presentation.
     CloseLog,
+    /// Report a failure opening or reading the observed log file.
+    LogReadFailed,
     /// Request the fixed product website through a logged native effect.
     OpenInfo,
     /// The native workspace accepted the logged website effect.
@@ -219,8 +223,7 @@ struct Presentation {
     confirmed_on: bool,
     error: String,
     error_recovery: bool,
-    log: Option<String>,
-    log_title: Option<String>,
+    log_visible: bool,
     log_query: Option<CorrelationId>,
     quitting: Option<CorrelationId>,
     closing: bool,
@@ -471,7 +474,7 @@ impl Presentation {
                 .into(),
             ),
             ("accessibility".into(), accessibility),
-            ("show_log".into(), "Show Log...".into()),
+            ("show_log".into(), "Log...".into()),
             ("open_menu".into(), "Open menu".into()),
             ("version".into(), version.into()),
             ("info_label".into(), "About AI2ScreenWake".into()),
@@ -489,11 +492,6 @@ impl Presentation {
                 "Cycle TV: No Sleep, Can Sleep, Error preview".into(),
             ),
             ("quit".into(), "Quit".into()),
-            (
-                "log_title".into(),
-                self.log_title.clone().unwrap_or_else(|| "ai2sw.log".into()),
-            ),
-            ("log_text".into(), self.log.clone().unwrap_or_default()),
             ("error".into(), error),
             ("tooltip".into(), tooltip),
             ("hover_protection_label".into(), protection_label.into()),
@@ -509,7 +507,7 @@ impl Presentation {
                 .into(),
             ),
             ("hover_version_label".into(), version_label.into()),
-            ("hover_log_label".into(), "Log file:".into()),
+            ("hover_log_label".into(), "Log:".into()),
             ("hover_site_label".into(), site_label.into()),
         ]);
         Ui::Projection {
@@ -519,7 +517,7 @@ impl Presentation {
                     "toggle_enabled".into(),
                     self.status.is_some() && !self.closing,
                 ),
-                ("log_visible".into(), self.log.is_some()),
+                ("log_visible".into(), self.log_visible),
                 ("activate_log".into(), false),
                 ("quit_enabled".into(), self.quitting.is_none()),
                 ("terminate".into(), terminate),
@@ -564,9 +562,9 @@ impl Presentation {
                 "Move the pointer away from the screen saver corner, then turn No Sleep on again.".into()
             }
             code if code.starts_with("corner_") => {
-                "Screen saver corner protection is unavailable. Turn No Sleep off, then on again. Check Show Log.".into()
+                "Screen saver corner protection is unavailable. Turn No Sleep off, then on again. Check Log.".into()
             }
-            _ => "Last action reported an error. Check Show Log.".into(),
+            _ => "Last action reported an error. Check Log.".into(),
         };
         if actionable || !self.error_recovery {
             self.error = copy;
@@ -716,19 +714,25 @@ fn observe_menu_deferred(
         if view.log_query.as_ref() != Some(&events.correlation()) {
             return;
         }
-        let text = snapshot.text();
+        view.log_visible = true;
         if snapshot.storage_error.is_some() {
             view.error = "Some history could not be saved.".into();
             view.error_recovery = false;
         }
-        view.log_title = snapshot.readable_path.as_ref().and_then(|path| {
-            std::path::Path::new(path)
-                .file_name()?
-                .to_str()
-                .map(str::to_owned)
-        });
-        view.log = Some(text);
         let mut projection = view.projection(false);
+        if snapshot.storage_error.is_some() {
+            projection
+                .text
+                .insert("log_error".into(), view.error.clone());
+        }
+        if let Some(file) = snapshot.readable {
+            projection.text.extend([
+                ("log_path".into(), file.path),
+                ("log_bytes".into(), file.bytes.to_string()),
+                ("log_device".into(), file.device.to_string()),
+                ("log_inode".into(), file.inode.to_string()),
+            ]);
+        }
         projection.flags.insert("activate_log".into(), true);
         events.emit::<Ui::Menu::Presentation::Render>(projection);
     });
@@ -736,7 +740,8 @@ fn observe_menu_deferred(
     bus.observe_action::<Ui::Log::Window::Dismissed>(move |_, events| {
         let mut view = closed.lock().expect("menu projection poisoned");
         view.log_query = None;
-        if view.log.take().is_some() {
+        if view.log_visible {
+            view.log_visible = false;
             view.render(events);
         }
     });
@@ -1127,12 +1132,14 @@ fn run_host(
                 NativeIntent::Quit => {}
                 NativeIntent::ShowLog => bus.emit::<Log::Session::History::Query>(Empty {}),
                 NativeIntent::CloseLog => bus.emit::<Ui::Log::Window::Dismissed>(Empty {}),
+                NativeIntent::LogReadFailed => report_log_read_failure(&bus),
                 NativeIntent::OpenInfo => bus.emit::<Ui::Info::Website::Activated>(Empty {}),
                 NativeIntent::InfoOpened | NativeIntent::InfoFailed => {
                     bus.emit::<Ui::Info::Website::Completed>(Ui::WebsiteCompletion {
                         opened: matches!(intent, NativeIntent::InfoOpened),
                     });
                 }
+
                 NativeIntent::OpenSetup => {
                     bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {})
                 }

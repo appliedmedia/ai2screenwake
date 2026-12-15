@@ -5,9 +5,9 @@ use ai2screenwake_client::{
     contract::{
         ActionJournal, Apply, AssertionsObserved, CancellationObserved, ClockSample, CornerLoss,
         CorrelationId, Emitter, Empty, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest,
-        IdleVetoFailure, InterruptionObserved, JournalHistory, KvEnvelope, Log, LogSnapshot,
-        ObservationSink, Outcome, Power, Registry, Settlement, SleepPhase, Status, SuppressionKind,
-        SuppressionRequest, WeakEmitter,
+        IdleVetoFailure, InterruptionObserved, JournalAppend, JournalHistory, KvEnvelope, Log,
+        LogSnapshot, ObservationSink, Outcome, Power, Registry, Settlement, SleepPhase, Status,
+        SuppressionKind, SuppressionRequest, WeakEmitter,
     },
     runtime::{RuntimeOptions, start, start_with_journal, start_with_options},
 };
@@ -154,7 +154,7 @@ impl ActionJournal for FailingJournal {
     fn history(&self) -> Result<JournalHistory, Fault> {
         Ok(JournalHistory::default())
     }
-    fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
+    fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
         let fail = match self.0 {
             FailureAt::First => true,
             FailureAt::Apply => envelope
@@ -174,7 +174,7 @@ impl ActionJournal for FailingJournal {
                 false,
             ))
         } else {
-            Ok(())
+            Ok(JournalAppend::default())
         }
     }
 }

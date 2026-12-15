@@ -924,7 +924,7 @@ impl OwnerServer {
         )
     }
 
-    /// Native host injects its captured readable-only destination; path failures wait for Show Log.
+    /// Native host injects the readable destination, separate from binary-journal health.
     /// Ordinary constructors and Rust-only fixtures remain confined to their supplied owner root.
     pub fn bind_with_readable_log(
         location: OwnerLocation,

@@ -81,8 +81,100 @@ private func hoverFixtureCopy(protection: String = "Off") -> [String: String] {
     [
         "hover_protection_label": "No Sleep:", "hover_protection_value": protection,
         "hover_corner_label": "Prevent corner sleep:", "hover_corner_value": "Click to install",
-        "hover_version_label": "Version:", "hover_log_label": "Log file:", "hover_site_label": "Website:",
+        "hover_version_label": "Version:", "hover_log_label": "Log:", "hover_site_label": "Website:",
     ]
+}
+
+@MainActor
+func runLogWindowContract(assets: URL) throws {
+    _ = MenuContractApplication.shared
+    var inputs: [NativeIntent] = []
+    let view = try MenuBarController(
+        assets: assets, displaySurfaces: false, makeStatusButton: { _ in (nil, NSButton()) },
+        emit: { inputs.append($0) }, terminate: {}
+    )
+    let manager = FileManager.default
+    guard let resolved = realpath(manager.temporaryDirectory.path, nil) else {
+        throw MenuContractFailure.failed("The fixture directory could not be resolved")
+    }
+    defer { free(resolved) }
+    let directory = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? manager.removeItem(at: directory) }
+    let basename = "20261117tu100720_ai2sw.log"
+    let file = directory.appendingPathComponent(basename)
+    let rows = (0..<320).map { "\($0)  Log:Session:History:Query" }
+    let content = ([file.path] + rows).joined(separator: "\n") + "\n"
+    try content.write(to: file, atomically: false, encoding: .utf8)
+    try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    var info = stat()
+    guard stat(file.path, &info) == 0 else {
+        throw MenuContractFailure.failed("The fixture log did not expose its file identity")
+    }
+    let text = [
+        "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
+        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...", "open_menu": "Open menu",
+        "quit": "Quit", "error": "", "tooltip": "Off", "cycle_preview": "Cycle TV",
+        "version": buildVersion(), "info_label": "About AI2ScreenWake",
+        "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
+        "corner_help": "Prevent corner sleep: Install",
+        "log_path": file.path, "log_bytes": String(content.utf8.count),
+        "log_device": String(UInt64(truncatingIfNeeded: info.st_dev)), "log_inode": String(info.st_ino),
+    ].merging(hoverFixtureCopy()) { current, _ in current }
+    var flags = [
+        "log_visible": true, "activate_log": true, "quit_enabled": true, "toggle_enabled": true,
+        "corner_installed": false, "corner_on": true,
+    ]
+    view.render(text: text, flags: flags)
+    let deadline = Date().addingTimeInterval(2)
+    while view.logTable == nil && Date() < deadline {
+        _ = RunLoop.current.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.01)))
+    }
+    guard let table = view.logTable, let scroll = table.enclosingScrollView, let window = view.logWindow,
+          table.numberOfRows == rows.count + 1, window.title == basename else {
+        throw MenuContractFailure.failed("The log window did not present the complete timestamped file")
+    }
+    let newest = table.rect(ofRow: rows.count)
+    guard !newest.isEmpty, scroll.documentVisibleRect.intersects(newest),
+          !scroll.documentVisibleRect.intersects(table.rect(ofRow: 0)) else {
+        throw MenuContractFailure.failed("LogOpensAtNewest: the newest line at the bottom is not visible on open")
+    }
+    for (row, expected) in [(0, file.path), (1, rows[0]), (128, rows[127]), (320, rows[319])] {
+        guard let field = table.tableView(table, viewFor: table.tableColumns.first, row: row) as? NSTextField,
+              field.stringValue == expected, field.isSelectable, !field.isEditable else {
+            throw MenuContractFailure.failed("The log row \(row) did not show the original selectable text")
+        }
+    }
+    table.scrollRowToVisible(0)
+    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    let previousOrigin = scroll.contentView.bounds.origin
+    flags["activate_log"] = false
+    view.render(text: text.filter { !$0.key.hasPrefix("log_") }, flags: flags)
+    guard table.selectedRow == 0, scroll.contentView.bounds.origin == previousOrigin else {
+        throw MenuContractFailure.failed("An unrelated render changed the reader's selection or scroll position")
+    }
+    print("Given a log longer than the viewport, When it opens, Then the newest line is visible")
+
+    guard !view.windowShouldClose(window), inputs.last == .closeLog else {
+        throw MenuContractFailure.failed("Window close must report the typed log dismissal")
+    }
+    orderInvisible(window)
+    defer { window.orderOut(nil) }
+    guard window.isVisible, window.makeFirstResponder(table), window.firstResponder === table else {
+        throw MenuContractFailure.failed("The read-only log must take focus before the Escape test")
+    }
+    let beforeEscape = inputs.count
+    try sendEscape(to: window)
+    guard Array(inputs.dropFirst(beforeEscape)) == [.closeLog], window.isVisible else {
+        throw MenuContractFailure.failed("LogEscapeRequestsClose: Escape must emit one CloseLog and wait for Rust")
+    }
+    flags["log_visible"] = false
+    view.render(text: text, flags: flags)
+    guard !window.isVisible else {
+        throw MenuContractFailure.failed("The Rust render must hide the dismissed log window")
+    }
+    print("Given a focused read-only log, When the window receives Escape, Then it sends CloseLog once")
 }
 
 @MainActor
@@ -157,6 +249,7 @@ private final class InvisiblePopoverContent: NSView {
 
 @MainActor
 func runMenuBarContracts(assets: URL) throws {
+    try runLogWindowContract(assets: assets)
     guard let nativeApplication = MenuContractApplication.shared as? MenuContractApplication else {
         throw MenuContractFailure.failed("The native event delivery witness must use the shared contract application")
     }
@@ -210,9 +303,9 @@ func runMenuBarContracts(assets: URL) throws {
     defer { routeView.button.removeFromSuperview(); routeWindow.close(); routePopover.host.close() }
     let routeText = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
-        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...", "open_menu": "Open menu",
+        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...", "open_menu": "Open menu",
         "quit": "Quit", "error": "", "tooltip": "Off", "cycle_preview": "Cycle TV",
-        "log_title": "ai2sw.log", "log_text": "", "version": buildVersion(),
+        "version": buildVersion(),
         "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website",
         "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
@@ -623,13 +716,12 @@ func runMenuBarContracts(assets: URL) throws {
     let initialButtonSize = view.button.frame.size
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
-        "accessibility": "AI2ScreenWake protection: Pending", "show_log": "Show Log...", "open_menu": "Open menu",
+        "accessibility": "AI2ScreenWake protection: Pending", "show_log": "Log...", "open_menu": "Open menu",
         "quit": "Quit", "error": "", "tooltip": "Pending. Screensaver protection is unverified.",
         "cycle_preview": "Cycle TV: No Sleep, Can Sleep, Error preview",
         "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
         "corner_help": "Prevent corner sleep: Install",
-        "log_title": "20261117tu100720_ai2sw.log", "log_text": "/private/example/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log\n0  Power:Session:Protection:Query",
     ].merging(hoverFixtureCopy(protection: "Pending")) { current, _ in current }
     var flags = ["terminate": false, "log_visible": false, "quit_enabled": true,
                  "toggle_enabled": true, "activate_log": false, "setup_enabled": true,
@@ -681,7 +773,7 @@ func runMenuBarContracts(assets: URL) throws {
                 routeView.cornerItem.nextKeyView === routeView.showLogItem &&
                 routeView.showLogItem.nextKeyView === routeView.quitItem &&
                 routeView.quitItem.nextKeyView === routeView.preview,
-                "Neutral first focus and TV/info/setup/Show Log/Quit navigation use one never-visible native surface")
+                "Neutral first focus and TV/info/setup/Log/Quit navigation use one never-visible native surface")
     for action in [routeView.preview, routeView.infoItem, routeView.cornerItem, routeView.showLogItem, routeView.quitItem] {
         try require(routePopover.host.makeFirstResponder(action) && action.focusRingType == .default,
                     "All five native controls retain actual responder eligibility and focus rings")
@@ -772,25 +864,6 @@ func runMenuBarContracts(assets: URL) throws {
     view.preview.performClick(nil)
     try require(inputs.count == beforeDisabledClick,
                 "Keyboard/accessibility activation must also respect observed primary availability")
-    flags["log_visible"] = true
-    flags["activate_log"] = true
-    view.render(text: text, flags: flags)
-    try require(view.logTextView?.isEditable == false && view.logTextView?.isSelectable == true,
-                "The auxiliary AppKit log must be read-only and selectable")
-    try require(view.logTextView?.string == text["log_text"],
-                "Only the Rust-projected log text may be displayed")
-    view.logTextView?.setSelectedRange(NSRange(location: 4, length: 5))
-    flags["activate_log"] = false
-    view.render(text: text, flags: flags)
-    try require(view.logTextView?.selectedRange() == NSRange(location: 4, length: 5),
-                "Identical unrelated render preserves the reader's actual selection")
-    flags["activate_log"] = true
-    view.render(text: text, flags: flags)
-    try require(view.logTextView?.selectedRange() == NSRange(location: 0, length: 0),
-                "Explicit reopen/refresh reveals the actual newest text at the top")
-    try require(view.logWindow?.title == "20261117tu100720_ai2sw.log" &&
-                view.logTextView?.string.components(separatedBy: "\n").first == "/private/example/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log",
-                "The read-only .log viewer preserves the real export's full-path first line")
     var awake = text
     awake["status"] = "Mode: No Sleep"
     awake["icon_asset"] = "menu-on"
@@ -840,34 +913,14 @@ func runMenuBarContracts(assets: URL) throws {
         print("MODE_LABEL_FIT text=\(view.statusLine.stringValue) fitting=\(view.statusLine.fittingSize) frame=\(view.statusLine.frame.size) menu=\(initialSize)")
     }
     try require(view.preview.image === asleep, "Returning Off must restore the matching asleep preview")
-    if let window = view.logWindow, let log = view.logTextView {
-        try require(!view.windowShouldClose(window) && inputs.last == .closeLog,
-                    "Window close reports only the generated log-dismissal input")
-        orderInvisible(window)
-        defer { window.orderOut(nil) }
-        try require(window.isVisible, "The log window must be ordered for the close contract")
-        try require(window.makeFirstResponder(log) && window.firstResponder === log,
-                    "The read-only log text must take focus before Escape")
-        let beforeEscape = inputs.count
-        try sendEscape(to: window)
-        let escaped = Array(inputs.dropFirst(beforeEscape))
-        try require(escaped == [.closeLog],
-                    "LogEscapeRequestsClose: Escape with the log text focused must emit one CloseLog, got \(escaped)")
-        try require(window.isVisible, "Escape must leave the log window open until the Rust render")
-        flags["log_visible"] = false
-        view.render(text: off, flags: flags)
-        try require(!window.isVisible, "The Rust render must hide the dismissed log window")
-        print("Given focused read-only log text, When the window receives Escape, Then it sends CloseLog once")
-    } else {
-        throw MenuContractFailure.failed("Rust log presentation did not construct the auxiliary view")
-    }
     view.showLog()
     view.quit()
     try require(inputs.suffix(2) == [.showLog, .quit],
                 "Menu actions must remain generated typed inputs")
-    try require(view.showLogItem.keyEquivalent == "l" && view.quitItem.keyEquivalent == "q",
+    try require(view.showLogItem.title == "Log..." &&
+                view.showLogItem.keyEquivalent == "l" && view.quitItem.keyEquivalent == "q",
                 "Native menu keyboard actions must be present")
-    print("Given projected log content, When native menu/log actions run, Then read-only and keyboard contracts pass")
+    print("Given the observed menu, When native log and Quit actions run, Then typed keyboard routes stay available")
     observed.receive(text: [:], flags: ["terminate": true])
     try require(exits == 1, "Only the Rust observed terminal instruction may approve application termination")
     var replies: [Bool] = []
@@ -989,9 +1042,9 @@ func runStatusHoverContracts(assets: URL) throws {
     let logLink = "…/AI2ScreenWake/\(logName)"
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off", "badge": "",
-        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...", "open_menu": "Open menu",
+        "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...", "open_menu": "Open menu",
         "quit": "Quit", "error": "", "tooltip": tooltip, "cycle_preview": "Cycle TV",
-        "log_title": "ai2sw.log", "log_text": "", "version": buildVersion(),
+        "version": buildVersion(),
         "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website", "info_url": website,
         "corner_help": "Prevent corner sleep: Install",
         "hover_log_value": logLink, "hover_log_path": logPath,
@@ -1054,7 +1107,7 @@ func runStatusHoverContracts(assets: URL) throws {
     pointer.location = center
     let captions = panel.contentView?.subviews.compactMap { $0 as? NSTextField } ?? []
     try require(captions.map(\.stringValue) == [
-        "• No Sleep: Off", "• Prevent corner sleep:", "• Version: \(buildVersion())", "• Log file:", "• Website:"
+        "• No Sleep: Off", "• Prevent corner sleep:", "• Version: \(buildVersion())", "• Log:", "• Website:"
     ], "the popup must lay out the labeled projection rather than use the status help as content")
     try require(captions.allSatisfy { !$0.isEditable && !$0.isSelectable &&
                 panel.contentView?.bounds.contains($0.frame) == true },
@@ -1065,6 +1118,7 @@ func runStatusHoverContracts(assets: URL) throws {
                 "the three usable links must fit and place the website last")
     let file = try link(named: logLink)
     try require(file.alignment == .right && file.cell?.lineBreakMode == .byTruncatingHead &&
+                file.accessibilityLabel() == "Log: \(logLink)" &&
                 file.accessibilityHelp() == logPath && file.toolTip == logPath,
                 "the file's name must stay at the right and its full path must be discoverable")
     try require(view.button.accessibilityHelp() == tooltip && view.button.toolTip == nil &&
@@ -1263,9 +1317,9 @@ func runStatusHoverContracts(assets: URL) throws {
     try require(view.setupWindow == nil && openedURLs.map(\.absoluteString) == [website],
                 "a queued Install click asks Rust rather than opening Settings or toggling locally")
     try reopen()
-    try require(visibleLinks().map { $0.attributedTitle.string } == ["Show Log...", website],
-                "installed corners must not link to setup and an unavailable path must leave Show Log reachable")
-    let showLogLink = try link(named: "Show Log...")
+    try require(visibleLinks().map { $0.attributedTitle.string } == ["Log...", website],
+                "installed corners must not link to setup and an unavailable path must leave Log reachable")
+    let showLogLink = try link(named: "Log...")
     try require(showLogLink.accessibilityPerformPress() && userInputs.last == .showLog &&
                 linkDismissals.last == true && !panel.isVisible,
                 "the fallback log link must support native accessibility Press")
@@ -1327,11 +1381,11 @@ func runInstallerWindowContracts(assets: URL) throws {
     observer.attach(view)
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off",
-        "badge": "", "accessibility": "AI2ScreenWake protection: Off", "show_log": "Show Log...",
+        "badge": "", "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...",
         "open_menu": "Open menu", "quit": "Quit", "error": "", "tooltip": "Off",
         "cycle_preview": "Cycle TV", "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
-        "log_title": "ai2sw.log", "log_text": "", "setup_session": "7",
+        "setup_session": "7",
         "corner_help": "Prevent corner sleep: Install",
         "setup_title": "Stop sleep corners",
         "setup_instruction": "To stop sleep corners, enable device control by dragging the icon to the panel above",

@@ -29,36 +29,42 @@ Feature: Private framed shared-owner transport
     Then protocol incompatibility settles explicitly without sending the control
 
   @readable_location
-  Scenario: Only Show Log creates one stable per-run timestamped Library Logs snapshot
+  Scenario: The owner writes one private timestamped log per run
     Given a real private owner socket
     When the existing owner log is queried for readable diagnostics
-    Then the readable snapshot is under isolated Library Logs with the requested timestamp and weekday
+    Then the readable log is under isolated Library Logs with the requested timestamp and weekday
     When the existing owner log is queried for readable diagnostics
-    Then repeated Show Log refreshes that same file without migrating the binary journal
+    Then repeated log opens describe the same file without migrating the binary journal
 
   @readable_log
-  Scenario: Show Log exports bounded readable diagnostics with their actual absolute path
+  Scenario: A log query describes the readable file with its actual absolute path
     Given a real private owner socket
     When the existing owner log is queried for readable diagnostics
-    Then ai2sw.log starts with its absolute path and matches the observed metadata
+    Then the readable log starts with its absolute path and matches the observed file identity
 
-  @readable_log
-  Scenario: Atomic readable snapshots preserve prior bytes across failed refresh and another run collision
+  @readable_growth
+  Scenario: A long owner run keeps every readable entry between log opens
     Given a private location without an owner
-    When the readable journal encounters an unsafe pending file and a new-run filename collision
-    Then the prior readable snapshot and authoritative binary bytes remain intact
+    When one run journals 1024 actions between log opens
+    Then its log already has every entry in append order and keeps growing in place
+
+  @readable_log
+  Scenario: Readable appends never replace another run or follow a symbolic link
+    Given a private location without an owner
+    When later runs encounter the existing readable file and a symbolic link
+    Then the prior readable bytes stay intact and binary replay still advances
 
   @readable_location
-  Scenario: A native readable-location failure waits for Show Log and leaves protection usable
+  Scenario: A native readable-location failure leaves protection usable
     Given a private location without an owner
     When native readable-location resolution fails before owner startup
     Then startup and On still succeed while Show Log emits the named error before its failed view
 
   @readable_log
-  Scenario: A failed readable export is explicit and does not poison binary replay
+  Scenario: A failed readable log is explicit and does not poison binary replay
     Given a real private owner socket
     When an unsafe readable log destination is queried
-    Then the export error precedes the failed view and the binary journal still accepts cleanup
+    Then the readable error precedes the failed view and the binary journal still accepts cleanup
 
   Scenario: Oversized frames are rejected before writing to a peer
     When an envelope exceeds the 64 KiB frame limit
@@ -144,11 +150,6 @@ Feature: Private framed shared-owner transport
     When verified On history is closed and the same owner location restarts
     Then history remains visible while startup is Off and a new On has no old events
 
-  Scenario: Recent log observation is bounded and explicitly marks omitted history
-    Given a real private owner socket
-    When many ordered observations exceed the recent log window
-    Then the log view is bounded and explicitly reports earlier entries omitted
-
   Scenario: Corrupt durable history is preserved and rejected before native work
     Given a private location without an owner
     When the durable journal contains a malformed record at startup
@@ -156,7 +157,7 @@ Feature: Private framed shared-owner transport
 
   Scenario: Journal rotation retains bounded checked history across restart
     Given a real private owner socket
-    When repeated native log views rotate the retained journal
+    When ordered actions rotate the retained journal
     Then both retained files are bounded and restart reads their contiguous diagnostic tail
 
   Scenario: Rejected private request values never enter durable diagnostics

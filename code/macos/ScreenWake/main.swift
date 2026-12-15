@@ -148,7 +148,7 @@ MainActor.assumeIsolated {
 do {
     guard CommandLine.arguments.count == 2 ||
           (CommandLine.arguments.count == 3 &&
-           ["--installer-only", "--status-hover-only"].contains(CommandLine.arguments[2])) else {
+           ["--installer-only", "--status-hover-only", "--log-window-only"].contains(CommandLine.arguments[2])) else {
         throw MenuContractFailure.failed("contract harness requires the canonical asset directory")
     }
     let assets = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -157,6 +157,8 @@ do {
         try runInstallerWindowContracts(assets: assets)
     case "--status-hover-only":
         try runStatusHoverContracts(assets: assets)
+    case "--log-window-only":
+        try runLogWindowContract(assets: assets)
     default:
         try runMenuBarContracts(assets: assets)
     }

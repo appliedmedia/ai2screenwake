@@ -5,9 +5,9 @@ use ai2screenwake_client::{
     contract::{
         Action, Apply, AssertionsObserved, ClockSample, ControlResult, CornerAuthorization,
         CornerConfigured, CornerLoss, CornerPreference, CornerRefresh, CorrelationId, Emitter,
-        Empty, Error, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest, KvEnvelope, Log,
-        LogSnapshot, ObservationSink, Outcome, Power, Registry, RegistryBuilder, Settlement, State,
-        Status, Subscription, Ui, WeakEmitter,
+        Empty, Error, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest, JournalAppend,
+        KvEnvelope, Log, LogSnapshot, ObservationSink, Outcome, Power, ReadableLog, Registry,
+        RegistryBuilder, Settlement, State, Status, Subscription, Ui, WeakEmitter,
     },
     ffi::{NativeHost, NativeIntent, NativeObserver, observe_menu},
     ipc::{OwnerConnection, OwnerServer, for_current_user},
@@ -343,7 +343,17 @@ fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
     );
 }
 
-#[then(expr = "the hover panel projects {string} and leaves Show Log available without a filename")]
+#[then(expr = "the dropdown log button reads {string}")]
+fn dropdown_log_title(world: &mut Menu, title: String) {
+    assert_eq!(last(world).text["show_log"], title);
+}
+
+#[then(expr = "the hover file link label reads {string}")]
+fn hover_log_label(world: &mut Menu, label: String) {
+    assert_eq!(last(world).text["hover_log_label"], label);
+}
+
+#[then(expr = "the hover panel projects {string} and leaves Log available without a filename")]
 fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
     let view = last(world);
     assert_eq!(
@@ -351,7 +361,7 @@ fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
         Some(corner.as_str())
     );
     assert_eq!(view.text["hover_protection_value"], "Off");
-    assert_eq!(view.text["show_log"], "Show Log...");
+    assert_eq!(view.text["show_log"], "Log...");
     assert!(!view.text.contains_key("hover_log_path"));
     assert!(!view.flags["log_visible"]);
 }
@@ -576,7 +586,7 @@ fn replacement_failure_menu_truth(world: &mut Menu) {
     assert_eq!(last(world).text["status"], "Off: Error");
     assert_eq!(
         last(world).text["error"],
-        "Last action reported an error. Check Show Log."
+        "Last action reported an error. Check Log."
     );
 }
 
@@ -1427,7 +1437,7 @@ fn failed_recheck_journal(world: &mut Menu, action: String) {
         fn history(&self) -> Result<ai2screenwake_client::contract::JournalHistory, Fault> {
             Ok(Default::default())
         }
-        fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
+        fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
             let fails = if self.0 {
                 envelope
                     .payload::<Power::Corners::Guard::Configure>()?
@@ -1448,7 +1458,7 @@ fn failed_recheck_journal(world: &mut Menu, action: String) {
                     false,
                 ))
             } else {
-                Ok(())
+                Ok(JournalAppend::default())
             }
         }
     }
@@ -3023,67 +3033,6 @@ fn preview_quit_fence(world: &mut Menu) {
     );
 }
 
-#[then("actual human rows descend below the path while canonical history still ascends")]
-fn newest_log_rows(world: &mut Menu) {
-    let views = world.view.0.lock().unwrap();
-    let logs: Vec<_> = views
-        .iter()
-        .filter(|view| view.flags["activate_log"])
-        .collect();
-    assert_eq!(logs.len(), 2);
-    for frame in logs {
-        let mut lines = frame.text["log_text"].lines();
-        assert!(std::path::Path::new(lines.next().unwrap()).is_absolute());
-        let rows: Vec<_> = lines
-            .filter_map(|line| line.split_once("  "))
-            .map(|(sequence, label)| (sequence.parse::<u64>().unwrap(), label))
-            .collect();
-        assert!(rows.len() > 5);
-        assert!(rows.windows(2).all(|pair| pair[0].0 > pair[1].0));
-        assert!(rows[0].1.starts_with("Log:Session:History:Query  ["));
-        assert!(
-            rows.iter()
-                .any(|row| row.1.starts_with("Power:Session:Protection:TurnOn  ["))
-        );
-        assert!(
-            rows.iter()
-                .any(|row| row.1.starts_with("Power:Session:Protection:TurnOff  ["))
-        );
-        assert_eq!(rows.len(), 200);
-        assert!(frame.text["log_text"].len() <= 64 * 1024);
-        assert!(
-            frame.text["log_text"]
-                .find("Earlier action history")
-                .unwrap()
-                > frame.text["log_text"].find(rows[0].1).unwrap()
-        );
-    }
-    let trace = world.queue_trace.0.lock().unwrap();
-    let snapshots: Vec<_> = trace
-        .iter()
-        .filter_map(|entry| entry.payload::<Log::Session::History::Snapshot>().unwrap())
-        .collect();
-    for snapshot in snapshots {
-        assert!(
-            snapshot
-                .entries
-                .windows(2)
-                .all(|pair| pair[0].sequence < pair[1].sequence)
-        );
-    }
-}
-
-#[when("the private menu generates a bounded overflowing diagnostic history")]
-fn bounded_overflowing_history(world: &mut Menu) {
-    for _ in 0..70 {
-        assert!(
-            owner_control::<Power::Session::Protection::Query>(world)
-                .error
-                .is_none()
-        );
-    }
-}
-
 fn wait_view(view: &View, predicate: impl Fn(&[Ui::Projection]) -> bool) -> Vec<Ui::Projection> {
     let frames = view.0.lock().unwrap();
     let (frames, _) = view
@@ -3154,7 +3103,6 @@ fn awake(world: &mut Menu) {
         views[0].text.get("preview_asset").map(String::as_str),
         Some("preview-on")
     );
-    assert_eq!(views[0].text["log_title"], "ai2sw.log");
 }
 
 #[when("the owner observes a pending enable intent")]
@@ -3688,121 +3636,44 @@ fn named_readable_snapshot(world: &mut Menu) {
         .upgrade()
         .unwrap()
         .emit::<Log::Session::History::Snapshot>(LogSnapshot {
-            readable_path: Some(
-                "/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log".into(),
-            ),
+            readable: Some(ReadableLog {
+                path: "/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log".into(),
+                bytes: 512,
+                device: 7,
+                inode: 10,
+            }),
             ..Default::default()
         });
 }
 
-#[then("the viewer title is the actual exported basename and the first line is its full path")]
-fn exported_viewer_name(world: &mut Menu) {
+#[then("the viewer opens with only the file identity and committed size")]
+fn projected_log_file(world: &mut Menu) {
     let view = last(world);
-    assert_eq!(view.text["log_title"], "20261117tu100720_ai2sw.log");
     assert_eq!(
-        view.text["log_text"].lines().next(),
-        Some("/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log")
+        view.text["log_path"],
+        "/private/owned/Library/Logs/AI2ScreenWake/20261117tu100720_ai2sw.log"
     );
+    assert_eq!(view.text["log_bytes"], "512");
+    assert_eq!(view.text["log_device"], "7");
+    assert_eq!(view.text["log_inode"], "10");
+    assert!(!view.text.contains_key("log_text"));
     assert!(view.flags["log_visible"] && view.flags["activate_log"]);
 }
 
-#[when("the real private menu opens and refreshes its human log")]
-fn real_viewer_log(world: &mut Menu) {
-    let bus = world.bus.as_ref().unwrap();
-    for _ in 0..2 {
-        let previous = world.view.0.lock().unwrap().len();
-        bus.emit::<Log::Session::History::Query>(Empty {});
-        wait_view(&world.view, |frames| {
-            frames
-                .iter()
-                .skip(previous)
-                .any(|frame| frame.flags["log_visible"] && frame.flags["activate_log"])
-        });
-    }
-}
-
-#[then("both actual viewer projections use the same exported basename path and bytes")]
-fn real_viewer_export(world: &mut Menu) {
-    let frames = world.view.0.lock().unwrap().clone();
-    let views: Vec<_> = frames
-        .iter()
-        .filter(|frame| frame.flags["log_visible"] && frame.flags["activate_log"])
-        .collect();
-    assert_eq!(views.len(), 2);
-    let paths: Vec<_> = views
-        .iter()
-        .map(|frame| frame.text["log_text"].lines().next().unwrap())
-        .collect();
-    assert_eq!(paths[0], paths[1]);
-    let path = std::path::Path::new(paths[1]);
-    assert!(
-        path.starts_with(
-            world
-                .queue_directory
-                .as_ref()
-                .unwrap()
-                .path()
-                .canonicalize()
-                .unwrap()
-        )
-    );
-    assert_eq!(
-        views[1].text["log_title"],
-        path.file_name().unwrap().to_str().unwrap()
-    );
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap(),
-        views[1].text["log_text"]
-    );
-    assert_eq!(
-        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
-        1
-    );
-}
-
-#[then("the auxiliary log is visible with redacted ordered metadata")]
+#[then("the log opens without embedding diagnostic text in the projection")]
 fn redacted_log(world: &mut Menu) {
     let view = last(world);
-    assert!(view.flags["log_visible"]);
-    assert!(!view.text["log_text"].is_empty());
-    assert!(!view.text["log_text"].contains("private"));
-    let sequences: Vec<usize> = view.text["log_text"]
-        .lines()
-        .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
-        .collect();
-    assert!(sequences.windows(2).all(|pair| pair[0] > pair[1]));
+    assert!(view.flags["log_visible"] && view.flags["activate_log"]);
+    assert!(!view.text.contains_key("log_text"));
+    assert!(view.text.values().all(|value| !value.contains("private")));
 }
 
-#[then("the log stays visible without a new activation instruction")]
+#[then("the log stays visible without resending the file or reactivating the window")]
 fn no_focus_steal(world: &mut Menu) {
     let view = last(world);
     assert!(view.flags["log_visible"]);
     assert_eq!(view.flags.get("activate_log"), Some(&false));
-}
-
-#[when("the canonical log snapshot reports earlier omitted history")]
-fn omitted_history(world: &mut Menu) {
-    log(world);
-    world
-        .log_query
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .upgrade()
-        .unwrap()
-        .emit::<Log::Session::History::Snapshot>(LogSnapshot {
-            earlier_entries_omitted: true,
-            ..Default::default()
-        });
-}
-
-#[then("the log visibly discloses earlier missing history")]
-fn omitted_warning(world: &mut Menu) {
-    let view = last(world);
-    assert!(view.flags["log_visible"]);
-    assert!(view.text["log_text"].to_lowercase().contains("earlier"));
-    assert!(view.text["log_text"].to_lowercase().contains("omitted"));
+    assert!(!view.text.contains_key("log_path") && !view.text.contains_key("log_text"));
 }
 
 #[when("the canonical log snapshot reports a storage fault")]
@@ -3830,9 +3701,9 @@ fn storage_fault(world: &mut Menu) {
 fn unhealthy_warning(world: &mut Menu) {
     let view = last(world);
     assert!(view.flags["log_visible"]);
-    assert!(view.text["log_text"].contains("could not be saved"));
+    assert!(view.text["log_error"].contains("could not be saved"));
     assert!(!view.text["error"].is_empty());
-    assert!(!view.text["log_text"].contains("private"));
+    assert!(!view.text["log_error"].contains("private"));
     assert!(!view.text["error"].contains("private"));
     error_face(&view);
     assert!(view.text["accessibility"].contains("Observed protection: On"));
@@ -4086,7 +3957,7 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
     );
 }
 
-#[then("the hover panel names the upcoming owner log without creating or journaling its path")]
+#[then("the hover panel names the existing owner log without journaling its path")]
 fn upcoming_hover_log(world: &mut Menu) {
     let view = last(world);
     let path = view
@@ -4106,7 +3977,7 @@ fn upcoming_hover_log(world: &mut Menu) {
         format!("…/AI2ScreenWake/{name}")
     );
     assert!(name.ends_with("_ai2sw.log"));
-    assert!(!expected_directory.try_exists().unwrap());
+    assert!(path.is_file());
     assert!(!view.flags["log_visible"]);
     let journal = std::fs::read(owner.join("actions.journal")).unwrap();
     let private_path = path.as_os_str().as_encoded_bytes();
@@ -4117,7 +3988,7 @@ fn upcoming_hover_log(world: &mut Menu) {
     );
 }
 
-#[when("its typed Show Log is emitted")]
+#[when("its typed log query is emitted")]
 fn actual_show_log(world: &mut Menu) {
     world.host.as_ref().unwrap().emit(NativeIntent::ShowLog);
     wait_view(&world.view, |frames| {
@@ -4138,14 +4009,17 @@ fn actual_hover_log_export(world: &mut Menu) {
         .unwrap();
     let path = &upcoming.text["hover_log_path"];
     assert_eq!(&viewer.text["hover_log_path"], path);
-    assert_eq!(viewer.text["log_text"].lines().next(), Some(path.as_str()));
-    assert_eq!(
-        std::path::Path::new(path).file_name().unwrap().to_str(),
-        Some(viewer.text["log_title"].as_str())
-    );
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap(),
-        viewer.text["log_text"]
+    assert_eq!(&viewer.text["log_path"], path);
+    assert!(!viewer.text.contains_key("log_text"));
+    let bytes: usize = viewer.text["log_bytes"].parse().unwrap();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert_eq!(log.lines().next(), Some(path.as_str()));
+    assert!(
+        log[..bytes]
+            .lines()
+            .last()
+            .unwrap()
+            .contains("Log:Session:History:Query")
     );
 }
 
@@ -4806,8 +4680,8 @@ fn queued_cleanup_fault(world: &mut Menu) {
         fn history(&self) -> Result<ai2screenwake_client::contract::JournalHistory, Fault> {
             Ok(Default::default())
         }
-        fn append(&self, _: u64, _: &KvEnvelope) -> Result<(), Fault> {
-            Ok(())
+        fn append(&self, _: u64, _: &KvEnvelope) -> Result<JournalAppend, Fault> {
+            Ok(JournalAppend::default())
         }
     }
     struct Witness {

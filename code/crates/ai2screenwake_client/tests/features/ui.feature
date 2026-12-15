@@ -1,5 +1,17 @@
 # ui.feature Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 Feature: Generated native menu follows observed owner state
+  @log_copy
+  Scenario: The dropdown offers Log with the short title
+    Given the native menu observes an in-memory owner
+    When the owner observes confirmed Off
+    Then the dropdown log button reads "Log..."
+
+  @log_copy
+  Scenario: The hover panel labels the file link Log
+    Given the native menu observes an in-memory owner
+    When the owner observes confirmed Off
+    Then the hover file link label reads "Log:"
+
   @tooltip_bullets
   Scenario Outline: Hover lists only protection, corner installation, version, and website for <state>
     Given the native menu observes an in-memory owner
@@ -20,7 +32,7 @@ Feature: Generated native menu follows observed owner state
     Given the native menu observes an in-memory owner
     When the owner observes confirmed Off
     And corner trust is <trust> and the preference is <preference>
-    Then the hover panel projects "<corner>" and leaves Show Log available without a filename
+    Then the hover panel projects "<corner>" and leaves Log available without a filename
     And the hover tooltip lists "Off" and "<help>" with the version and website
 
     Examples:
@@ -64,10 +76,10 @@ Feature: Generated native menu follows observed owner state
     Then the ordinary menu still configures the guard once
 
   @hover_links @real_host
-  Scenario: The hover panel names the owner log before the first export
+  Scenario: The hover panel names the current run log before the window opens
     Given an actual generated native host is observed
-    Then the hover panel names the upcoming owner log without creating or journaling its path
-    When its typed Show Log is emitted
+    Then the hover panel names the existing owner log without journaling its path
+    When its typed log query is emitted
     Then the viewer and file use that same owner-run destination
     When its typed Quit is emitted
     Then confirmed Off precedes terminal rendering and the private endpoint is removed
@@ -413,15 +425,6 @@ Feature: Generated native menu follows observed owner state
     When Quit overtakes a held preview Off and a later TV activation
     Then confirmed cleanup never permits a new native enable or preview control
 
-  @sleep_menu @readable_newest
-  Scenario: NewestReadableEntryBelowPath
-    Given a real private menu with Unconfigured forwarding
-    When the private menu generates a bounded overflowing diagnostic history
-    And the private menu owner enables then disables protection
-    And the real private menu opens and refreshes its human log
-    Then both actual viewer projections use the same exported basename path and bytes
-    And actual human rows descend below the path while canonical history still ascends
-
   @compact_transition
   Scenario: Real private owner Pending remains nullable remotely without a premature Off face
     Given a real private menu with Unconfigured forwarding
@@ -440,17 +443,13 @@ Feature: Generated native menu follows observed owner state
       | On      |
 
   @readable_log_name
-  Scenario: A successful readable snapshot supplies the actual timestamped viewer basename
+  Scenario: A readable snapshot sends the actual file identity only when opening the log
     Given a typed native menu observation is registered
     When the existing log query is emitted
     And its readable snapshot supplies a timestamped absolute path
-    Then the viewer title is the actual exported basename and the first line is its full path
-
-  @readable_log_name
-  Scenario: Real private owner Show Log refreshes its actual timestamped viewer and file together
-    Given a real private menu with Unconfigured forwarding
-    When the real private menu opens and refreshes its human log
-    Then both actual viewer projections use the same exported basename path and bytes
+    Then the viewer opens with only the file identity and committed size
+    When the owner observes confirmed protection On
+    Then the log stays visible without resending the file or reactivating the window
 
   Scenario: Confirmed owner On is projected through the one rendering observation stream
     Given a typed native menu observation is registered
@@ -520,12 +519,12 @@ Feature: Generated native menu follows observed owner state
       | Transport     |
       | Buffer        |
 
-  Scenario: Show Log projects canonical metadata rather than private payloads
+  Scenario: A log query does not send readable rows or private payloads
     Given a typed native menu observation is registered
     When the owner observes confirmed protection On
     And a native activity fault with private details is dispatched
     And the existing log query is emitted
-    Then the auxiliary log is visible with redacted ordered metadata
+    Then the log opens without embedding diagnostic text in the projection
 
   Scenario: Dismissing the auxiliary log is idempotent and preserves protection
     Given a typed native menu observation is registered
@@ -547,13 +546,7 @@ Feature: Generated native menu follows observed owner state
     When the owner observes confirmed protection On
     And the existing log query is emitted
     And the owner observes confirmed protection On
-    Then the log stays visible without a new activation instruction
-
-  @log_health
-  Scenario: Omitted canonical history is disclosed rather than presented as complete
-    Given a typed native menu observation is registered
-    When the canonical log snapshot reports earlier omitted history
-    Then the log visibly discloses earlier missing history
+    Then the log stays visible without resending the file or reactivating the window
 
   @log_health
   Scenario: Unhealthy canonical history is disclosed without exposing private faults

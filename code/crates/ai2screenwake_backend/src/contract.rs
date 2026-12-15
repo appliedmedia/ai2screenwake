@@ -17,10 +17,10 @@ pub use corners::{
     CornerPreference, CornerRefresh, CornerRefreshed, CornerStatus,
 };
 pub use identity::{EntityId, IdGeneration};
-pub use journal::{ActionJournal, JournalEntry, JournalHistory, LOG_MEMORY_LIMIT};
+pub use journal::{ActionJournal, JournalAppend, JournalEntry, JournalHistory, LOG_MEMORY_LIMIT};
 pub use registry::{
-    Action, CorrelationId, Emitter, KvEnvelope, ObservationSink, PreparedAction, Registry,
-    RegistryBuilder, StartupError, Subscription, WeakEmitter,
+    Action, CorrelationId, Emitter, KvEnvelope, ObservationSink, PreparedAction,
+    ReadableLogFormatter, Registry, RegistryBuilder, StartupError, Subscription, WeakEmitter,
 };
 pub use session::{
     Abandoned, ControlResult, FailedApply, IdleSleepCancelled, IdleVetoFailure,
@@ -281,61 +281,30 @@ pub struct Fault {
     pub failed_genus: Option<String>,
 }
 
-/// Read-only log presentation record; display text is never a dispatch address.
+/// Identity and committed extent of one owner run's readable log file.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct LogRecord {
-    /// Zero-based canonical append position.
-    pub sequence: u64,
-    /// Framework-formatted action/correlation label, with no protected payloads.
-    pub display: String,
+pub struct ReadableLog {
+    /// Absolute path of the owner-only file.
+    pub path: String,
+    /// Complete byte prefix available when the owner handled the query.
+    pub bytes: u64,
+    /// File device, paired with the inode to verify the same run on open.
+    pub device: u64,
+    /// File inode, paired with the device to verify the same run on open.
+    pub inode: u64,
 }
 
-/// Native Show Log projection. The canonical log remains owned by the registry.
+/// Native log-open result. The readable bytes stay in the file.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogSnapshot {
-    /// Ordered metadata view, including the query that requested it.
-    pub entries: Vec<LogRecord>,
-    /// The bounded recent window omits earlier retained/rotated history.
-    #[serde(default)]
-    pub earlier_entries_omitted: bool,
-    /// A failed durable append is never presented as a healthy history view.
+    /// A failed append is never presented as a healthy log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_error: Option<Fault>,
-    /// Actual absolute path of the derived readable snapshot, never a replay source.
+    /// Verified readable file for this run, never a replay source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readable_path: Option<String>,
-}
-
-impl LogSnapshot {
-    /// Bounded metadata-only text shared by the private export and native viewer.
-    pub fn text(&self) -> String {
-        use std::fmt::Write;
-        let mut text = String::new();
-        if let Some(path) = &self.readable_path {
-            writeln!(text, "{path}").expect("String writes cannot fail");
-        }
-        let omitted = self.entries.len().saturating_sub(200);
-        for entry in self.entries.iter().skip(omitted).rev() {
-            writeln!(text, "{}  {}", entry.sequence, entry.display)
-                .expect("String writes cannot fail");
-        }
-        if self.earlier_entries_omitted {
-            text.push_str("Earlier action history is omitted from this view.\n");
-        }
-        if omitted > 0 {
-            writeln!(
-                text,
-                "{omitted} additional recent log entries are not shown."
-            )
-            .expect("String writes cannot fail");
-        }
-        if self.storage_error.is_some() {
-            text.push_str("Some history could not be saved; this view may be incomplete.\n");
-        }
-        text
-    }
+    pub readable: Option<ReadableLog>,
 }
 
 impl Fault {

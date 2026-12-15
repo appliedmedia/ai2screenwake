@@ -4,10 +4,11 @@
 use ai2screenwake_client::contract;
 use ai2screenwake_client::{
     contract::{
-        Abandoned, Apply, AssertionsObserved, CancellationObserved, ClockSample, ControlResult,
-        CorrelationId, Emitter, Empty, Error, Fault, IdGeneration, IdleObserved, IdleRequest,
-        KvEnvelope, Log, LogSnapshot, ObservationSink, Outcome, OwnerLocation, Power,
-        RegistryBuilder, SuppressionKind, SuppressionRequest,
+        Abandoned, ActionJournal, Apply, AssertionsObserved, CancellationObserved, ClockSample,
+        ControlResult, CorrelationId, Emitter, Empty, Error, Fault, IdGeneration, IdleObserved,
+        IdleRequest, JournalAppend, JournalHistory, KvEnvelope, Log, LogSnapshot, ObservationSink,
+        Outcome, OwnerLocation, Power, ReadableLog, RegistryBuilder, SuppressionKind,
+        SuppressionRequest, Ui,
     },
     ipc::{
         MAX_FRAME_BYTES, OwnerConnection, OwnerServer, encode_frame, for_current_user,
@@ -58,6 +59,7 @@ struct Ipc {
     rotated_bounded: bool,
     readable_error_ordered: bool,
     readable_path: Option<std::path::PathBuf>,
+    readable_growth: Option<ReadableGrowth>,
     legacy_bytes: Vec<u8>,
     legacy_correlation: Option<CorrelationId>,
     fixture_parent: Option<std::path::PathBuf>,
@@ -414,15 +416,10 @@ fn fixture_policy_cleanup(world: &mut Ipc) {
 fn owner(world: &mut Ipc) {
     private_location(world);
     world.server = Some(OwnerServer::bind(world.location(), world.native.clone()).unwrap());
-    assert!(
-        !world.location().directory.join("Library").exists(),
-        "owner startup must not create derived human logs before Show Log"
-    );
 }
 
 #[when("a version-one legacy On observation precedes a new owner")]
 fn legacy_history(world: &mut Ipc) {
-    use contract::ActionJournal;
     let root = world.location().directory;
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -443,13 +440,15 @@ fn legacy_history(world: &mut Ipc) {
     ));
     let legacy: KvEnvelope = serde_json::from_value(value).unwrap();
     world.legacy_correlation = Some(legacy.correlation().unwrap());
+    let previous_run = ai2screenwake_native::identity::readable_log_path_at(&root, 0).unwrap();
     let journal = journal_codec::FileJournal::open_with_readable_log(
         &root,
         world.location().uid,
-        ai2screenwake_native::identity::readable_log_path_in(&root),
+        Ok(previous_run.clone()),
     )
     .unwrap();
-    journal.append(0, &legacy).unwrap();
+    assert!(journal.append(0, &legacy).unwrap().readable_error.is_none());
+    world.readable_path = Some(previous_run);
     drop(journal);
     world.legacy_bytes = fs::read(root.join("actions.journal")).unwrap();
     world.server = Some(OwnerServer::bind(world.location(), world.native.clone()).unwrap());
@@ -468,18 +467,18 @@ fn legacy_preserved(world: &mut Ipc) {
     bus.emit_prepared(query);
     assert_eq!(trace.result(&id).status.unwrap().is_on, Some(false));
     bus.emit::<Log::Session::History::Query>(Empty {});
-    let view = trace.log();
+    let view = trace.log().readable.unwrap();
+    let previous = fs::read_to_string(world.readable_path.as_ref().unwrap()).unwrap();
     assert!(
-        view.entries[0]
-            .display
-            .starts_with("legacy Power:Session:Snapshot  [")
+        previous
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("0  legacy Power:Session:Snapshot  [")
     );
-    assert_eq!(view.entries[0].sequence, 0);
-    assert!(
-        view.entries
-            .windows(2)
-            .all(|rows| rows[0].sequence + 1 == rows[1].sequence)
-    );
+    let current = fs::read_to_string(view.path).unwrap();
+    assert!(current.lines().nth(1).unwrap().starts_with("1  "));
+    assert!(!current.contains("legacy Power:Session:Snapshot"));
     assert!(
         fs::read(world.location().directory.join("actions.journal"))
             .unwrap()
@@ -1284,19 +1283,19 @@ fn restart_history(world: &mut Ipc) {
     connection.emit(query);
     world.restart_off = sink.result(&id).status.as_ref().unwrap().is_on == Some(false)
         && world.native.applies.load(Ordering::SeqCst) == native_count;
-    let bus = world.server.as_ref().unwrap().actions();
-    let history = Arc::new(Sink::default());
-    bus.observe(history.clone());
-    bus.emit::<Log::Session::History::Query>(Empty {});
-    let log = history.log();
-    world.history_visible = log.entries.iter().any(|entry| {
+    let history = retained_history(world);
+    world.history_visible = history.entries.iter().any(|entry| {
         entry
-            .display
-            .starts_with("Power:Session:Protection:TurnOn  [registry ")
-    }) && log.entries.iter().any(|entry| {
+            .envelope
+            .payload::<Power::Session::Protection::TurnOn>()
+            .unwrap()
+            .is_some()
+    }) && history.entries.iter().any(|entry| {
         entry
-            .display
-            .starts_with("Power:Suppression:Evidence:Recorded  [registry ")
+            .envelope
+            .payload::<Power::Suppression::Evidence::Recorded>()
+            .unwrap()
+            .is_some()
     });
     let on = connection
         .prepare::<Power::Session::Protection::TurnOn>()
@@ -1330,22 +1329,16 @@ fn diagnostic_only_replay(world: &mut Ipc) {
     );
 }
 
-#[when("many ordered observations exceed the recent log window")]
-fn recent_window(world: &mut Ipc) {
-    let bus = world.server.as_ref().unwrap().actions();
-    let sink = Arc::new(Sink::default());
-    bus.observe(sink.clone());
-    let mut last = None;
-    for _ in 0..100 {
-        let query = bus
-            .prepare::<Power::Session::Protection::Query>(Empty {})
-            .unwrap();
-        last = Some(query.correlation());
-        bus.emit_prepared(query);
-    }
-    sink.result(last.as_ref().unwrap());
-    bus.emit::<Log::Session::History::Query>(Empty {});
-    world.log_view = Some(serde_json::to_value(sink.log()).unwrap());
+fn retained_history(world: &Ipc) -> JournalHistory {
+    let location = world.location();
+    journal_codec::FileJournal::open_with_readable_log(
+        &location.directory,
+        location.uid,
+        Ok(location.directory.join("unused-test.log")),
+    )
+    .unwrap()
+    .history()
+    .unwrap()
 }
 
 fn observe_readable_error(world: &mut Ipc, sink: &Sink) {
@@ -1377,37 +1370,29 @@ fn readable_query(world: &mut Ipc) {
     observe_readable_error(world, &sink);
 }
 
-#[then("ai2sw.log starts with its absolute path and matches the observed metadata")]
-fn readable_export(world: &mut Ipc) {
-    let path = std::path::PathBuf::from(
-        world.log_view.as_ref().unwrap()["readable_path"]
-            .as_str()
-            .unwrap(),
-    );
-    let text = fs::read_to_string(&path).expect("Show Log must write a real readable file");
-    assert_eq!(text.lines().next(), path.to_str());
-    assert!(text.contains("Log:Session:History:Query  [registry "));
-    assert!(text.len() < 64 * 1024);
-    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
-    assert_eq!(
-        world.log_view.as_ref().unwrap()["readable_path"],
-        path.to_str().unwrap()
-    );
+fn observed_readable(world: &Ipc) -> ReadableLog {
     let snapshot: LogSnapshot =
         serde_json::from_value(world.log_view.as_ref().unwrap().clone()).unwrap();
-    assert_eq!(
-        text,
-        snapshot.text(),
-        "file and observed viewer must be the same bounded snapshot"
-    );
+    snapshot.readable.unwrap()
+}
+
+#[then("the readable log starts with its absolute path and matches the observed file identity")]
+fn readable_file(world: &mut Ipc) {
+    let file = observed_readable(world);
+    let path = std::path::Path::new(&file.path);
+    let text = fs::read_to_string(path).expect("the owner must write a real readable file");
+    assert_eq!(text.lines().next(), path.to_str());
+    let committed = &text[..usize::try_from(file.bytes).unwrap()];
     assert!(
-        !path
-            .with_file_name(format!(
-                "{}.pending",
-                path.file_name().unwrap().to_str().unwrap()
-            ))
-            .exists()
+        committed
+            .lines()
+            .last()
+            .unwrap()
+            .contains("Log:Session:History:Query  [registry ")
     );
+    let metadata = path.metadata().unwrap();
+    assert_eq!(metadata.mode() & 0o777, 0o600);
+    assert_eq!((metadata.dev(), metadata.ino()), (file.device, file.inode));
     let binary = fs::read(world.location().directory.join("actions.journal")).unwrap();
     assert!(
         !binary.starts_with(path.to_str().unwrap().as_bytes()),
@@ -1415,15 +1400,119 @@ fn readable_export(world: &mut Ipc) {
     );
 }
 
-#[then(
-    "the readable snapshot is under isolated Library Logs with the requested timestamp and weekday"
-)]
-fn relocated_readable(world: &mut Ipc) {
-    let path = std::path::PathBuf::from(
-        world.log_view.as_ref().unwrap()["readable_path"]
-            .as_str()
-            .unwrap(),
+struct ReadableGrowth {
+    first: String,
+    between: String,
+    after: String,
+    same_inode: bool,
+}
+
+#[when("one run journals 1024 actions between log opens")]
+fn grow_readable_log(world: &mut Ipc) {
+    let root = world.location().directory;
+    fs::DirBuilder::new().recursive(true).create(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let journal = Arc::new(
+        journal_codec::FileJournal::open_with_readable_log(
+            &root,
+            world.location().uid,
+            ai2screenwake_native::identity::readable_log_path_in(&root),
+        )
+        .unwrap(),
     );
+    let mut builder = RegistryBuilder::default();
+    builder.journal(journal.clone());
+    let bus = builder.build().unwrap();
+    let sink = Arc::new(Sink::default());
+    let open = || {
+        let _view = bus.subscribe(sink.clone());
+        let query = bus
+            .prepare::<Log::Session::History::Query>(Empty {})
+            .unwrap();
+        let id = query.correlation();
+        bus.emit_prepared(query);
+        sink.log_for(&id).readable.unwrap().path
+    };
+    let path = open();
+    let inode = fs::metadata(&path).unwrap().ino();
+    let first = fs::read_to_string(&path).unwrap();
+    let remote = RegistryBuilder::default().build().unwrap();
+    let remote_sink = Arc::new(Sink::default());
+    remote.observe(remote_sink.clone());
+    for _ in 0..2 {
+        remote.emit::<Power::Session::Protection::Snapshot>(contract::Status::off());
+    }
+    let mut remote_entries = std::mem::take(&mut *remote_sink.0.lock().unwrap()).into_iter();
+    let (done, finished) = std::sync::mpsc::channel();
+    bus.observe_action::<Ui::Menu::Presentation::Render>(move |projection, _| {
+        if projection.flags["last_fixture_action"] {
+            done.send(()).unwrap();
+        }
+    });
+    for index in 0..1024 {
+        if matches!(index, 0 | 1022) {
+            bus.receive_owner(remote_entries.next().unwrap());
+        } else {
+            bus.emit::<Ui::Menu::Presentation::Render>(Ui::Projection {
+                text: [("example".into(), "private fixture payload".into())].into(),
+                flags: [("last_fixture_action".into(), index == 1023)].into(),
+            });
+        }
+    }
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    let between = fs::read_to_string(&path).unwrap();
+    assert_eq!(open(), path);
+    let after = fs::read_to_string(&path).unwrap();
+    let history = journal.history().unwrap();
+    assert_eq!(history.entries.len(), contract::LOG_MEMORY_LIMIT);
+    assert_eq!(history.next_sequence, 1028);
+    world.readable_path = Some(path.clone().into());
+    world.readable_growth = Some(ReadableGrowth {
+        first,
+        between,
+        after,
+        same_inode: fs::metadata(path).unwrap().ino() == inode,
+    });
+}
+
+#[then("its log already has every entry in append order and keeps growing in place")]
+fn readable_growth_is_complete(world: &mut Ipc) {
+    let ReadableGrowth {
+        first,
+        between,
+        after,
+        same_inode,
+    } = world.readable_growth.as_ref().unwrap();
+    assert!(
+        between.len() > 64 * 1024,
+        "before the second open the file must exceed 64 KiB; got {} bytes and {} lines ({} bytes after the open)",
+        between.len(),
+        between.lines().count(),
+        after.len(),
+    );
+    assert!(*same_inode && between.starts_with(first) && after.starts_with(between));
+    assert_eq!(between.lines().count(), 1027);
+    let mut lines = after.lines();
+    assert_eq!(lines.next(), world.readable_path.as_ref().unwrap().to_str());
+    for sequence in 0..1028 {
+        let line = lines
+            .next()
+            .expect("one readable line per journaled action");
+        assert!(line.starts_with(&format!("{sequence}  ")), "{line}");
+        let registry = if matches!(sequence, 2 | 1024) { 2 } else { 1 };
+        assert!(line.contains(&format!("[registry {registry},")), "{line}");
+    }
+    assert!(lines.next().is_none());
+    assert!(!after.contains("private fixture payload"));
+    println!(
+        "READABLE_GROWTH rows=1028 bytes_before_second_open={} unchanged_inode={same_inode}",
+        between.len()
+    );
+}
+
+#[then("the readable log is under isolated Library Logs with the requested timestamp and weekday")]
+fn relocated_readable(world: &mut Ipc) {
+    let path = std::path::PathBuf::from(observed_readable(world).path);
     assert_eq!(
         path.parent().unwrap(),
         world
@@ -1447,13 +1536,10 @@ fn relocated_readable(world: &mut Ipc) {
     world.readable_path = Some(path);
 }
 
-#[then("repeated Show Log refreshes that same file without migrating the binary journal")]
+#[then("repeated log opens describe the same file without migrating the binary journal")]
 fn stable_readable(world: &mut Ipc) {
     let path = world.readable_path.as_ref().unwrap();
-    assert_eq!(
-        world.log_view.as_ref().unwrap()["readable_path"],
-        path.to_str().unwrap()
-    );
+    assert_eq!(observed_readable(world).path, path.to_str().unwrap());
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     assert!(world.location().directory.join("actions.journal").is_file());
     assert!(!world.location().directory.join("ai2sw.log").exists());
@@ -1467,88 +1553,57 @@ fn stable_readable(world: &mut Ipc) {
 #[when("an unsafe readable log destination is queried")]
 fn unsafe_readable(world: &mut Ipc) {
     readable_query(world);
-    let path = std::path::PathBuf::from(
-        world.log_view.as_ref().unwrap()["readable_path"]
-            .as_str()
-            .unwrap(),
-    );
+    let path = std::path::PathBuf::from(observed_readable(world).path);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     world.readable_path = Some(path);
     readable_query(world);
 }
 
-#[when("the readable journal encounters an unsafe pending file and a new-run filename collision")]
-fn atomic_readable(world: &mut Ipc) {
-    use ai2screenwake_client::contract::ActionJournal;
+#[when("later runs encounter the existing readable file and a symbolic link")]
+fn readable_destination_conflict(world: &mut Ipc) {
     let root = world.location().directory;
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let readable =
         ai2screenwake_native::identity::readable_log_path_at(&root, 1_794_939_840).unwrap();
-    let open = || {
-        journal_codec::FileJournal::open_with_readable_log(
-            &root,
-            unsafe { libc::geteuid() },
-            Ok(readable.clone()),
-        )
-        .unwrap()
-    };
-    let journal = open();
-    let path = journal.export_log("first metadata\n").unwrap().unwrap();
-    let original = fs::read(&path).unwrap();
-    let binary = fs::read(root.join("actions.journal")).unwrap();
-    let unrelated = world
-        .root
-        .as_ref()
-        .unwrap()
-        .path()
-        .join("unrelated-user-file");
-    fs::write(&unrelated, b"preserve unrelated bytes").unwrap();
-    let pending = readable.with_file_name(format!(
-        "{}.pending",
-        readable.file_name().unwrap().to_str().unwrap()
-    ));
-    std::os::unix::fs::symlink(&unrelated, &pending).unwrap();
-    assert!(journal.export_log("replacement must fail\n").is_err());
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(fs::read(&unrelated).unwrap(), b"preserve unrelated bytes");
-    assert!(
-        fs::symlink_metadata(&pending)
+    let open = |path| {
+        journal_codec::FileJournal::open_with_readable_log(&root, world.location().uid, Ok(path))
             .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    fs::remove_file(pending).unwrap();
-    assert_eq!(
-        journal
-            .export_log("new metadata after safe refresh\n")
-            .unwrap(),
-        Some(path.clone())
-    );
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        format!("{path}\nnew metadata after safe refresh\n")
-    );
-    let refreshed = fs::read(&path).unwrap();
+    };
+    let source = RegistryBuilder::default().build().unwrap();
+    let captured = Arc::new(Sink::default());
+    source.observe(captured.clone());
+    source.emit::<Power::Session::Protection::Snapshot>(contract::Status::off());
+    let entry = captured.0.lock().unwrap()[0].clone();
+    let journal = open(readable.clone());
+    assert!(journal.append(0, &entry).unwrap().readable_error.is_none());
     drop(journal);
-    let journal = open();
-    assert!(
-        journal
-            .export_log("another run must not replace the first run\n")
-            .is_err()
-    );
-    assert_eq!(fs::read(&path).unwrap(), refreshed);
-    world.preserved = fs::read(root.join("actions.journal")).unwrap() == binary
-        && journal.history().unwrap().next_sequence == 0;
+    let original = fs::read(&readable).unwrap();
+    let binary = fs::read(root.join("actions.journal")).unwrap();
+    let journal = open(readable.clone());
+    assert!(journal.append(1, &entry).unwrap().readable_error.is_some());
+    assert!(journal.readable_log().is_err());
+    drop(journal);
+    let alias = root.join("alias");
+    symlink(readable.parent().unwrap(), &alias).unwrap();
+    let journal = open(alias.join("other-run.log"));
+    assert!(journal.append(2, &entry).unwrap().readable_error.is_some());
+    assert!(journal.readable_log().is_err());
+    world.preserved = fs::read(&readable).unwrap() == original
+        && !readable.with_file_name("other-run.log").exists()
+        && fs::read(root.join("actions.journal"))
+            .unwrap()
+            .starts_with(&binary)
+        && journal.history().unwrap().next_sequence == 3;
 }
 
-#[then("the prior readable snapshot and authoritative binary bytes remain intact")]
-fn atomic_readable_preserved(world: &mut Ipc) {
+#[then("the prior readable bytes stay intact and binary replay still advances")]
+fn readable_bytes_preserved(world: &mut Ipc) {
     assert!(world.preserved);
 }
 
-#[then("the export error precedes the failed view and the binary journal still accepts cleanup")]
+#[then("the readable error precedes the failed view and the binary journal still accepts cleanup")]
 fn readable_failure(world: &mut Ipc) {
     let view = world.log_view.as_ref().unwrap();
     assert!(view.get("storage_error").is_some(), "{view}");
@@ -1556,13 +1611,7 @@ fn readable_failure(world: &mut Ipc) {
         world.readable_error_ordered,
         "a named error must be observed before the failed view"
     );
-    assert!(
-        view["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| !entry["display"].as_str().unwrap().contains("ai2sw.log"))
-    );
+    assert!(view.get("readable").is_none());
     assert!(world.readable_path.as_ref().unwrap().is_dir());
     let bus = world.server.as_ref().unwrap().actions();
     let sink = Arc::new(Sink::default());
@@ -1574,7 +1623,7 @@ fn readable_failure(world: &mut Ipc) {
     bus.emit_prepared(quit);
     assert!(
         sink.result(&id).error.is_none(),
-        "readable export must not poison canonical persistence"
+        "a readable fault must not poison canonical persistence"
     );
 }
 
@@ -1605,15 +1654,9 @@ fn readable_resolution_isolated(world: &mut Ipc) {
     let id = request.correlation();
     bus.emit_prepared(request);
     assert_eq!(sink.result(&id).status.unwrap().is_on, Some(true));
-    assert!(!sink.0.lock().unwrap().iter().any(|entry| {
-        entry
-            .payload::<Error::Log::Storage::Occurred>()
-            .unwrap()
-            .is_some()
-    }));
     bus.emit::<Log::Session::History::Query>(Empty {});
     let view = sink.log();
-    assert!(view.readable_path.is_none());
+    assert!(view.readable.is_none());
     assert_eq!(
         view.storage_error.unwrap().fault_code,
         "readable_log_location"
@@ -1635,17 +1678,6 @@ fn readable_resolution_isolated(world: &mut Ipc) {
     let id = off.correlation();
     bus.emit_prepared(off);
     assert_eq!(sink.result(&id).status.unwrap().is_on, Some(false));
-}
-
-#[then("the log view is bounded and explicitly reports earlier entries omitted")]
-fn recent_window_bounded(world: &mut Ipc) {
-    let view = world.log_view.as_ref().unwrap();
-    assert!(view["entries"].as_array().unwrap().len() <= 256);
-    assert_eq!(view["earlier_entries_omitted"], true);
-    assert!(
-        view.get("storage_error")
-            .is_none_or(serde_json::Value::is_null)
-    );
 }
 
 #[when("the durable journal contains a malformed record at startup")]
@@ -1678,7 +1710,7 @@ fn corrupt_rejected(world: &mut Ipc) {
     assert_eq!(world.native.applies.load(Ordering::SeqCst), 0);
 }
 
-#[when("repeated native log views rotate the retained journal")]
+#[when("ordered actions rotate the retained journal")]
 fn rotate_history(world: &mut Ipc) {
     let bus = world.server.as_ref().unwrap().actions();
     let sink = Arc::new(Sink::default());
@@ -1694,17 +1726,15 @@ fn rotate_history(world: &mut Ipc) {
     let result = sink.result(last.as_ref().unwrap());
     assert!(result.error.is_none(), "{result:?}");
     assert_eq!(result.status.as_ref().unwrap().is_on, Some(false));
-    let mut last = None;
-    for _ in 0..80 {
-        let query = bus
-            .prepare::<Log::Session::History::Query>(Empty {})
-            .unwrap();
-        last = Some(query.correlation());
-        bus.emit_prepared(query);
+    for _ in 0..18 {
+        bus.emit::<Ui::Menu::Presentation::Render>(Ui::Projection {
+            text: [("rotation_fixture".into(), "x".repeat(64 * 1024))].into(),
+            flags: Default::default(),
+        });
     }
-    let view = sink.log_for(last.as_ref().unwrap());
+    bus.emit::<Log::Session::History::Query>(Empty {});
+    let view = sink.log();
     assert!(view.storage_error.is_none(), "{view:?}");
-    assert!(view.earlier_entries_omitted);
     let root = world.location().directory;
     world.rotated_bounded = root.join("actions.previous").metadata().unwrap().len() <= 1024 * 1024
         && root.join("actions.journal").metadata().unwrap().len() <= 1024 * 1024;
@@ -1755,19 +1785,15 @@ fn rotate_history(world: &mut Ipc) {
 #[then("both retained files are bounded and restart reads their contiguous diagnostic tail")]
 fn rotation_restored(world: &mut Ipc) {
     assert!(world.rotated_bounded);
-    readable_export(world);
+    readable_file(world);
     let view = world.log_view.as_ref().unwrap();
     assert!(view.get("storage_error").is_none(), "{view}");
-    let entries = view["entries"].as_array().unwrap();
-    assert!(entries.len() <= 256);
-    assert!(entries[0]["sequence"].as_u64().unwrap() > 0);
-    for pair in entries.windows(2) {
-        assert_eq!(
-            pair[0]["sequence"].as_u64().unwrap() + 1,
-            pair[1]["sequence"]
-        );
+    let history = retained_history(world);
+    assert_eq!(history.entries.len(), contract::LOG_MEMORY_LIMIT);
+    assert!(history.entries[0].sequence > 0);
+    for pair in history.entries.windows(2) {
+        assert_eq!(pair[0].sequence + 1, pair[1].sequence);
     }
-    assert_eq!(view["earlier_entries_omitted"], true);
     assert_eq!(world.native.applies.load(Ordering::SeqCst), 0);
 }
 
@@ -2177,7 +2203,7 @@ fn foreign_abandon_preserved(world: &mut Ipc) {
 }
 #[when("the rotation archive becomes a FIFO before the active journal fills")]
 fn rotation_fifo(world: &mut Ipc) {
-    use ai2screenwake_client::contract::{ActionJournal, JournalHistory, Registry};
+    use ai2screenwake_client::contract::Registry;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::AtomicU64;
     struct Traced {
@@ -2188,10 +2214,10 @@ fn rotation_fifo(world: &mut Ipc) {
         fn history(&self) -> Result<JournalHistory, Fault> {
             self.journal.history()
         }
-        fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
-            self.journal.append(sequence, envelope)?;
+        fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
+            let append = self.journal.append(sequence, envelope)?;
             self.next.store(sequence + 1, Ordering::SeqCst);
-            Ok(())
+            Ok(append)
         }
     }
     let root = world.location().directory;

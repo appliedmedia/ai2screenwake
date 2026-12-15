@@ -83,12 +83,6 @@ Feature: Native-confirmed Actions foundation
     And native idle sampling fails for a query
     Then protection stays on with null duration and an attributed sampling error
 
-  Scenario: Show Log observes the same canonical ordered entries
-    Given an owner with an injected native boundary
-    When protection is requested
-    And the native UI requests the log view
-    Then the log view enumerates every prior dispatch exactly once
-
   Scenario: Missing native collaborators fail before startup
     When an owner is started without native collaborators
     Then startup explicitly fails

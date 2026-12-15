@@ -1,20 +1,25 @@
 // action_log.rs Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
-//! Private checked write-ahead diagnostics, never resource/intent restoration.
+//! Private write-ahead history and an append-only readable log for the owner run.
 
 use crate::contract::{
-    ActionJournal, Fault, JournalEntry, JournalHistory, KvEnvelope, LOG_MEMORY_LIMIT,
+    ActionJournal, Fault, JournalAppend, JournalEntry, JournalHistory, KvEnvelope,
+    LOG_MEMORY_LIMIT, ReadableLog, ReadableLogFormatter,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    ffi::{CStr, CString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Mutex,
 };
 
@@ -83,13 +88,16 @@ fn read_record(file: &mut File, bytes: &mut [u8]) -> Result<(), Fault> {
     })
 }
 
+fn private_file(metadata: &fs::Metadata, uid: u32) -> bool {
+    metadata.is_file()
+        && metadata.uid() == uid
+        && metadata.mode() & 0o7777 == 0o600
+        && metadata.nlink() == 1
+}
+
 fn validate(file: &File, uid: u32) -> Result<u64, Fault> {
     let metadata = file.metadata().map_err(io_fault)?;
-    if !metadata.is_file()
-        || metadata.uid() != uid
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-    {
+    if !private_file(&metadata, uid) {
         return Err(Fault::new(
             "journal_unsafe",
             "The owner journal is not a private owned regular file.",
@@ -179,11 +187,188 @@ struct State {
     next: u64,
     recent: VecDeque<JournalEntry>,
     failed: bool,
+    readable: Readable,
 }
 
-struct Readable {
-    path: Result<PathBuf, Fault>,
-    published: Option<(u64, u64)>,
+/// Readable diagnostics have independent health; they never gate power or replay.
+enum Readable {
+    Pending(Result<PathBuf, Fault>),
+    Open(ReadableFile),
+    Failed(Fault),
+}
+
+/// One exclusive file descriptor for the life of the run.
+struct ReadableFile {
+    path: String,
+    file: File,
+    bytes: u64,
+    labels: ReadableLogFormatter,
+}
+
+fn readable_io(error: io::Error) -> Fault {
+    Fault::new(
+        "readable_log_io",
+        &format!("Could not access the readable log ({:?}).", error.kind()),
+        true,
+    )
+}
+
+fn readable_unsafe() -> Fault {
+    Fault::new(
+        "readable_log_unsafe",
+        "The readable log is not private or does not belong to this run.",
+        true,
+    )
+}
+
+fn open_readable_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0o600 as libc::c_int,
+        )
+    };
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+}
+
+/// Open or create each directory relative to its verified, non-symlink parent.
+fn readable_parent(path: &Path, uid: u32, create: bool) -> Result<(File, CString), Fault> {
+    let mut directory = File::open("/").map_err(readable_io)?;
+    let mut components = path.parent().ok_or_else(readable_unsafe)?.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(readable_unsafe());
+    }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(readable_unsafe());
+        };
+        let name = CString::new(name.as_bytes()).map_err(|_| readable_unsafe())?;
+        let open = || open_readable_at(&directory, &name, libc::O_RDONLY | libc::O_DIRECTORY);
+        directory = match open() {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+                if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(readable_io(error));
+                    }
+                }
+                open().map_err(readable_io)?
+            }
+            result => result.map_err(readable_io)?,
+        };
+    }
+    let metadata = directory.metadata().map_err(readable_io)?;
+    if metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(readable_unsafe());
+    }
+    let name = path.file_name().ok_or_else(readable_unsafe)?;
+    Ok((
+        directory,
+        CString::new(name.as_bytes()).map_err(|_| readable_unsafe())?,
+    ))
+}
+
+impl ReadableFile {
+    /// Claim the run's timestamped name without opening or replacing an existing file.
+    fn create(path: &Path, uid: u32) -> Result<Self, Fault> {
+        let absolute = path.to_str().ok_or_else(readable_unsafe)?;
+        if absolute.contains(['\r', '\n']) {
+            return Err(readable_unsafe());
+        }
+        let (directory, name) = readable_parent(path, uid, true)?;
+        let mut file = open_readable_at(
+            &directory,
+            &name,
+            libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_EXCL,
+        )
+        .map_err(readable_io)?;
+        if !private_file(&file.metadata().map_err(readable_io)?, uid) {
+            return Err(readable_unsafe());
+        }
+        let header = format!("{absolute}\n");
+        file.write_all(header.as_bytes()).map_err(readable_io)?;
+        Ok(Self {
+            path: absolute.into(),
+            file,
+            bytes: header.len() as u64,
+            labels: ReadableLogFormatter::default(),
+        })
+    }
+
+    /// Append exactly one metadata line, never an older journal record or payload.
+    fn append(&mut self, uid: u32, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
+        let metadata = self.file.metadata().map_err(readable_io)?;
+        if !private_file(&metadata, uid) || metadata.len() != self.bytes {
+            return Err(readable_unsafe());
+        }
+        let line = self.labels.line(sequence, envelope)?;
+        self.file.write_all(line.as_bytes()).map_err(readable_io)?;
+        self.bytes += line.len() as u64;
+        Ok(())
+    }
+
+    /// Verify that the name still opens the original private file.
+    fn snapshot(&self, uid: u32) -> Result<ReadableLog, Fault> {
+        let (directory, name) = readable_parent(Path::new(&self.path), uid, false)?;
+        let named = open_readable_at(&directory, &name, libc::O_RDONLY)
+            .and_then(|file| file.metadata())
+            .map_err(readable_io)?;
+        let original = self.file.metadata().map_err(readable_io)?;
+        if !private_file(&named, uid)
+            || (named.dev(), named.ino(), named.len())
+                != (original.dev(), original.ino(), self.bytes)
+        {
+            return Err(readable_unsafe());
+        }
+        Ok(ReadableLog {
+            path: self.path.clone(),
+            bytes: self.bytes,
+            device: named.dev(),
+            inode: named.ino(),
+        })
+    }
+}
+
+impl Readable {
+    /// Return a fault only when it first occurs, and do not continue across a gap.
+    fn append(&mut self, uid: u32, sequence: u64, envelope: &KvEnvelope) -> Option<Fault> {
+        let result = match self {
+            Self::Pending(path) => path.clone().and_then(|path| {
+                let mut log = ReadableFile::create(&path, uid)?;
+                log.append(uid, sequence, envelope)?;
+                *self = Self::Open(log);
+                Ok(())
+            }),
+            Self::Open(log) => log.append(uid, sequence, envelope),
+            Self::Failed(_) => return None,
+        };
+        if let Err(fault) = result {
+            *self = Self::Failed(fault.clone());
+            return Some(fault);
+        }
+        None
+    }
+
+    /// Keep unsafe destinations closed after the first failed verification.
+    fn snapshot(&mut self, uid: u32) -> Result<Option<ReadableLog>, Fault> {
+        match self {
+            Self::Pending(_) => Ok(None),
+            Self::Open(log) => match log.snapshot(uid) {
+                Ok(file) => Ok(Some(file)),
+                Err(fault) => {
+                    *self = Self::Failed(fault.clone());
+                    Err(fault)
+                }
+            },
+            Self::Failed(fault) => Err(fault.clone()),
+        }
+    }
 }
 
 /// One owner-locked journal plus one bounded archive, both private and checksummed.
@@ -192,7 +377,6 @@ pub(crate) struct FileJournal {
     previous: PathBuf,
     uid: u32,
     state: Mutex<State>,
-    readable: Mutex<Readable>,
 }
 
 impl FileJournal {
@@ -218,10 +402,7 @@ impl FileJournal {
                 next: next.unwrap_or(0),
                 recent,
                 failed: false,
-            }),
-            readable: Mutex::new(Readable {
-                path: readable,
-                published: None,
+                readable: Readable::Pending(readable),
             }),
         })
     }
@@ -302,7 +483,7 @@ impl ActionJournal for FileJournal {
         })
     }
 
-    fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault> {
+    fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
         let mut state = self.state.lock().expect("journal state poisoned");
         if state.failed {
             return Err(Fault::new(
@@ -311,131 +492,21 @@ impl ActionJournal for FileJournal {
                 false,
             ));
         }
-        let result = self.write(&mut state, sequence, envelope);
-        if result.is_err() {
+        if let Err(fault) = self.write(&mut state, sequence, envelope) {
             state.failed = true;
+            return Err(fault);
         }
-        result
+        Ok(JournalAppend {
+            readable_error: state.readable.append(self.uid, sequence, envelope),
+        })
     }
 
-    fn export_log(&self, text: &str) -> Result<Option<String>, Fault> {
-        let failure = || {
-            Fault::new(
-                "readable_log_io",
-                "The readable diagnostic file could not be saved.",
-                true,
-            )
-        };
-        let mut readable = self.readable.lock().expect("readable log poisoned");
-        let requested = readable.path.clone()?;
-        if !requested.is_absolute() {
-            return Err(failure());
-        }
-        let directory = requested.parent().ok_or_else(failure)?;
-        let mut component_path = PathBuf::new();
-        for component in directory.components() {
-            if !matches!(
-                component,
-                std::path::Component::RootDir | std::path::Component::Normal(_)
-            ) {
-                return Err(failure());
-            }
-            component_path.push(component);
-            match fs::symlink_metadata(&component_path) {
-                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-                Ok(_) => return Err(failure()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    fs::DirBuilder::new()
-                        .mode(0o700)
-                        .create(&component_path)
-                        .map_err(|_| failure())?;
-                }
-                Err(_) => return Err(failure()),
-            }
-        }
-        let metadata = fs::symlink_metadata(directory).map_err(|_| failure())?;
-        if metadata.uid() != self.uid || metadata.mode() & 0o7777 != 0o700 {
-            return Err(failure());
-        }
-        let directory = directory.canonicalize().map_err(|_| failure())?;
-        let name = requested.file_name().ok_or_else(failure)?;
-        let path = directory.join(name);
-        let absolute = path.to_str().ok_or_else(failure)?;
-        let content = format!("{absolute}\n{text}");
-        if content.len() > 64 * 1024 {
-            return Err(failure());
-        }
-        let existing_identity = || -> Result<Option<(u64, u64)>, Fault> {
-            match OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-                .open(&path)
-            {
-                Ok(file) => {
-                    validate(&file, self.uid).map_err(|_| failure())?;
-                    let metadata = file.metadata().map_err(|_| failure())?;
-                    Ok(Some((metadata.dev(), metadata.ino())))
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(failure()),
-            }
-        };
-        if existing_identity()? != readable.published {
-            return Err(failure());
-        }
-        let mut pending_name = name.to_os_string();
-        pending_name.push(".pending");
-        let pending = directory.join(pending_name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-            .open(&pending)
-            .map_err(|_| failure())?;
-        validate(&file, self.uid).map_err(|_| failure())?;
-        let written = file.metadata().map_err(|_| failure())?;
-        let result = (|| {
-            file.write_all(content.as_bytes()).map_err(|_| failure())?;
-            file.sync_all().map_err(|_| failure())?;
-            let named = fs::symlink_metadata(&pending).map_err(|_| failure())?;
-            if !named.is_file()
-                || named.dev() != written.dev()
-                || named.ino() != written.ino()
-                || existing_identity()? != readable.published
-            {
-                return Err(failure());
-            }
-            let from =
-                std::ffi::CString::new(pending.as_os_str().as_bytes()).map_err(|_| failure())?;
-            let to = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| failure())?;
-            unsafe extern "C" {
-                fn renamex_np(
-                    from: *const libc::c_char,
-                    to: *const libc::c_char,
-                    flags: u32,
-                ) -> i32;
-            }
-            // First publication must never replace a different run's same-second filename.
-            let flags = if readable.published.is_none() {
-                0x0000_0004
-            } else {
-                0
-            };
-            if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), flags) } != 0 {
-                return Err(failure());
-            }
-            readable.published = Some((written.dev(), written.ino()));
-            Ok(Some(absolute.into()))
-        })();
-        if result.is_err() {
-            if let Ok(named) = fs::symlink_metadata(&pending) {
-                if named.is_file() && named.dev() == written.dev() && named.ino() == written.ino() {
-                    fs::remove_file(&pending).map_err(|_| failure())?;
-                }
-            }
-        }
-        result
+    fn readable_log(&self) -> Result<Option<ReadableLog>, Fault> {
+        self.state
+            .lock()
+            .expect("journal state poisoned")
+            .readable
+            .snapshot(self.uid)
     }
 }
 // end action_log.rs

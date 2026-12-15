@@ -4,8 +4,9 @@
 use ai2screenwake_client::{
     contract::{
         ActionJournal, Apply, AssertionsObserved, ClockSample, Emitter, Empty, Error, Fault,
-        IdleObserved, IdleRequest, JournalHistory, KvEnvelope, Log, LogSnapshot, Minutes,
-        ObservationSink, Outcome, Power, Registry, RegistryBuilder, State, Status,
+        IdleObserved, IdleRequest, JournalAppend, JournalHistory, KvEnvelope, Log, Minutes,
+        ObservationSink, Outcome, Power, ReadableLogFormatter, Registry, RegistryBuilder, State,
+        Status,
     },
     runtime::start,
 };
@@ -415,37 +416,6 @@ fn log_request(world: &mut Foundation) {
     world.bus().emit::<Log::Session::History::Query>(Empty {});
 }
 
-#[then("the log view enumerates every prior dispatch exactly once")]
-fn log_snapshot(world: &mut Foundation) {
-    let entries = world.first.0.lock().unwrap();
-    let log: LogSnapshot = entries
-        .last()
-        .unwrap()
-        .payload::<Log::Session::History::Snapshot>()
-        .unwrap()
-        .unwrap();
-    let startup_entries = log
-        .entries
-        .len()
-        .checked_sub(entries.len() - 1)
-        .expect("every subscribed dispatch must be represented");
-    for (index, record) in log.entries.iter().enumerate() {
-        assert_eq!(record.sequence, u64::try_from(index).unwrap());
-    }
-    for (record, observed) in log
-        .entries
-        .iter()
-        .skip(startup_entries)
-        .zip(&entries[..entries.len() - 1])
-    {
-        let actual = serde_json::to_value(observed).unwrap();
-        let genus = actual["_genus"].as_str().unwrap();
-        let prefix = genus.rsplitn(4, ':').last().unwrap();
-        assert!(record.display.starts_with(&format!("{prefix}  [registry ")));
-        assert!(!record.display.contains(genus.rsplit(':').nth(2).unwrap()));
-    }
-}
-
 #[when("an owner is started without native collaborators")]
 fn missing_native(world: &mut Foundation) {
     world.startup_failed = start(None).is_err();
@@ -657,32 +627,33 @@ fn isolated_registries(world: &mut Foundation) {
 #[then("readable entries have four semantic fields and separate compact correlations")]
 fn readable_semantics(world: &mut Foundation) {
     let entries = world.first.0.lock().unwrap();
-    let log = entries
+    let mut formatter = ReadableLogFormatter::default();
+    let lines: Vec<_> = entries
         .iter()
-        .find_map(|e| e.payload::<Log::Session::History::Snapshot>().unwrap())
-        .unwrap();
-    assert!(!log.entries.is_empty());
-    for record in &log.entries {
-        let (semantic, correlation) = record
-            .display
+        .enumerate()
+        .map(|(sequence, entry)| formatter.line(sequence as u64, entry).unwrap())
+        .collect();
+    for line in &lines {
+        let (_, content) = line.split_once("  ").unwrap();
+        let (semantic, correlation) = content
             .split_once("  [")
             .expect("correlation must be separate from genus");
         assert_eq!(semantic.split(':').count(), 4, "{semantic}");
         assert!(correlation.starts_with("registry "));
         assert!(
-            !record.display.contains('-'),
+            !line.contains('-'),
             "opaque entity IDs do not belong in readable rows"
         );
     }
     assert!(
-        log.entries
+        lines
             .iter()
-            .any(|e| e.display.starts_with("Power:Session:Protection:Query  ["))
+            .any(|line| line.contains("  Power:Session:Protection:Query  ["))
     );
     assert!(
-        log.entries
+        lines
             .iter()
-            .any(|e| e.display.starts_with("Log:Session:History:Query  ["))
+            .any(|line| line.contains("  Log:Session:History:Query  ["))
     );
 }
 
@@ -918,8 +889,8 @@ impl ActionJournal for Journal {
     fn history(&self) -> Result<JournalHistory, Fault> {
         Ok(JournalHistory::default())
     }
-    fn append(&self, _: u64, _: &KvEnvelope) -> Result<(), Fault> {
-        Ok(())
+    fn append(&self, _: u64, _: &KvEnvelope) -> Result<JournalAppend, Fault> {
+        Ok(JournalAppend::default())
     }
 }
 

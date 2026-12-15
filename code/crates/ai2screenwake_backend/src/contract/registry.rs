@@ -20,8 +20,8 @@
 //! ```
 
 use super::{
-    ActionJournal, Empty, EntityId, Error, Fault, IdGeneration, JournalEntry, LOG_MEMORY_LIMIT,
-    Log, LogRecord, LogSnapshot, Power, RejectedApply,
+    ActionJournal, Empty, EntityId, Error, Fault, IdGeneration, LOG_MEMORY_LIMIT, Log, LogSnapshot,
+    Power, RejectedApply,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -203,6 +203,34 @@ impl KvEnvelope {
     }
 }
 
+/// Formats readable metadata and assigns each subject a stable number for this run.
+#[derive(Default)]
+pub struct ReadableLogFormatter {
+    registries: HashMap<EntityId, usize>,
+}
+
+impl ReadableLogFormatter {
+    /// Format one line in append order without reading any action payload fields.
+    pub fn line(&mut self, sequence: u64, envelope: &KvEnvelope) -> Result<String, Fault> {
+        let id = envelope.correlation()?;
+        let next = self.registries.len() + 1;
+        let registry = self.registries.entry(id.subject).or_insert(next);
+        let genus = envelope.0["_genus"].as_str().expect("validated genus");
+        let instance = genus.rsplit(':').next().expect("validated instance");
+        let prefix = envelope.prefix()?;
+        Ok(match id.root {
+            Some(root) => format!(
+                "{sequence}  {prefix}  [registry {registry}, root {root}, action {}, instance {instance}]\n",
+                id.action
+            ),
+            None => format!(
+                "{sequence}  legacy {prefix}  [registry {registry}, legacy action {}, instance {instance}]\n",
+                id.action
+            ),
+        })
+    }
+}
+
 /// Native/FFI observer. Outcomes are delivered here, never returned from emit.
 pub trait ObservationSink: Send + Sync {
     /// Fold/render a logged envelope; do not throw or perform blocking UI work.
@@ -367,43 +395,17 @@ impl RegistryBuilder {
         self.on::<Log::Session::History::Query>(|_, events| {
             let (mut view, journal) = {
                 let inner = events.registry.0.lock().expect("Actions queue poisoned");
-                let mut registries = HashMap::new();
-                let mut records = Vec::with_capacity(inner.log.len());
-                for entry in &inner.log {
-                    let id = entry.envelope.correlation()?;
-                    let next = registries.len() + 1;
-                    let registry = registries.entry(id.subject).or_insert(next);
-                    let genus = entry.envelope.0["_genus"].as_str().expect("validated genus");
-                    let instance = genus.rsplit(':').next().expect("validated instance");
-                    let prefix = entry.envelope.prefix()?;
-                    let display = match id.root {
-                        Some(root) => format!(
-                            "{prefix}  [registry {registry}, root {root}, action {}, instance {instance}]",
-                            id.action
-                        ),
-                        None => format!(
-                            "legacy {prefix}  [registry {registry}, legacy action {}, instance {instance}]",
-                            id.action
-                        ),
-                    };
-                    records.push(LogRecord { sequence: entry.sequence, display });
-                }
                 (
                     LogSnapshot {
-                        entries: records,
-                        earlier_entries_omitted: inner
-                            .log
-                            .front()
-                            .is_some_and(|entry| entry.sequence > 0),
                         storage_error: inner.journal_fault.clone(),
-                        readable_path: None,
+                        readable: None,
                     },
                     inner.journal.clone(),
                 )
             };
             if let Some(journal) = journal {
-                match journal.export_log(&view.text()) {
-                    Ok(path) => view.readable_path = path,
+                match journal.readable_log() {
+                    Ok(readable) => view.readable = readable,
                     Err(fault) => {
                         events.error::<Error::Log::Storage::Occurred>(fault.clone());
                         view.storage_error = Some(fault);
@@ -457,7 +459,6 @@ impl RegistryBuilder {
             observers: BTreeMap::new(),
             next_observer: 0,
             queue: VecDeque::new(),
-            log: history.entries.into(),
             next_sequence: history.next_sequence,
             journal: self.journal,
             journal_fault: None,
@@ -489,7 +490,6 @@ struct Inner {
     observers: BTreeMap<u64, Listener>,
     next_observer: u64,
     queue: VecDeque<(KvEnvelope, Chain, bool)>,
-    log: VecDeque<JournalEntry>,
     next_sequence: u64,
     journal: Option<Arc<dyn ActionJournal>>,
     journal_fault: Option<Fault>,
@@ -785,12 +785,13 @@ impl Registry {
                     inner.journal_fault.clone(),
                 )
             };
-            let append_failure = if prior_fault.is_none() {
-                journal
-                    .as_ref()
-                    .and_then(|journal| journal.append(sequence, &envelope).err())
-            } else {
-                None
+            let (append_failure, readable_failure) = match journal {
+                Some(journal) if prior_fault.is_none() => match journal.append(sequence, &envelope)
+                {
+                    Ok(append) => (None, append.readable_error),
+                    Err(fault) => (Some(fault), None),
+                },
+                _ => (None, None),
             };
             let (emitter, observers, handler, missing) = {
                 let mut inner = self.0.lock().expect("Actions queue poisoned");
@@ -801,13 +802,6 @@ impl Registry {
                         .and_then(Value::as_str)
                         .map(str::to_owned);
                     inner.journal_fault = Some(fault);
-                }
-                inner.log.push_back(JournalEntry {
-                    sequence,
-                    envelope: envelope.clone(),
-                });
-                if inner.log.len() > LOG_MEMORY_LIMIT {
-                    inner.log.pop_front();
                 }
                 let handler = inner
                     .handlers
@@ -827,7 +821,7 @@ impl Registry {
                     missing,
                 )
             };
-            if let Some(fault) = append_failure {
+            if let Some(fault) = append_failure.or(readable_failure) {
                 emitter.error::<Error::Log::Storage::Occurred>(fault);
             }
             if let Some(fault) = emitter.persistence_error.clone() {

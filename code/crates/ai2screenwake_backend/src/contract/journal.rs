@@ -1,7 +1,7 @@
 // journal.rs Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 //! Injected write-ahead observation history; replay never dispatches native work.
 
-use super::{Fault, KvEnvelope};
+use super::{Fault, KvEnvelope, ReadableLog};
 use serde::{Deserialize, Serialize};
 
 /// Recent live-memory window; older retained records remain in the durable journal.
@@ -26,6 +26,13 @@ pub struct JournalHistory {
     pub next_sequence: u64,
 }
 
+/// One successful binary append and any newly observed failure in its readable copy.
+#[derive(Default)]
+pub struct JournalAppend {
+    /// A readable fault never cancels a successful binary append.
+    pub readable_error: Option<Fault>,
+}
+
 /// Mandatory first log observer when persistence is configured.
 ///
 /// Append must durably complete before an enabling handler or successful
@@ -34,10 +41,10 @@ pub struct JournalHistory {
 pub trait ActionJournal: Send + Sync {
     /// Load a bounded diagnostic history without replaying its actions.
     fn history(&self) -> Result<JournalHistory, Fault>;
-    /// Append exactly this sequence and envelope or return an explicit failure.
-    fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<(), Fault>;
-    /// Publish derived diagnostics on explicit Show Log; ephemeral journals have no file.
-    fn export_log(&self, _text: &str) -> Result<Option<String>, Fault> {
+    /// Commit the binary entry; report a readable-only failure separately.
+    fn append(&self, sequence: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault>;
+    /// Describe this run's readable file, if configured, without copying its contents.
+    fn readable_log(&self) -> Result<Option<ReadableLog>, Fault> {
         Ok(None)
     }
 }

@@ -4,7 +4,9 @@
 
 AndrewC's 2026-12-12 decision replaces the earlier hover capability paragraph with the [four-bullet Rust tooltip](<2026-11-15_plan_todo_ScreenWake_Orch.md#trd>). Swift rendering and the separate accessibility label are unchanged.
 
-[AndrewC's 2026-12-13 decisions](<2026-11-15_plan_todo_ScreenWake_Orch.md#autodecisions>) leave key handling during a status-item press to AppKit. The app does not use keys to cancel a mouse press. Keyboard and Accessibility activation remain available. Escape closes the dropdown, Show Log, and the setup window. The two windows send their existing close intents and wait for the Rust render.
+[AndrewC's 2026-12-13 decisions](<2026-11-15_plan_todo_ScreenWake_Orch.md#autodecisions>) leave key handling during a status-item press to AppKit. The app does not use keys to cancel a mouse press. Keyboard and Accessibility activation remain available. Escape closes the dropdown, the log window, and the setup window. The two windows send their existing close intents and wait for the Rust render.
+
+[U23](<2026-11-15_plan_todo_ScreenWake_Orch.md#u23-readable-log-delivery>) uses `Log...` in the dropdown and `Log:` with the file link in the hover popup. The viewer opens at the bottom of the current run's log. It reads one page at a time so the log can grow without sending its text through menu renders.
 
 ## Historical PR #11 source and handling
 

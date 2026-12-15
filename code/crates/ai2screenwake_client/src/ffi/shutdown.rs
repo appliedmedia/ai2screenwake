@@ -139,12 +139,21 @@ pub(super) fn deliver_after_disposal(
     }
 }
 
+pub(super) fn report_log_read_failure(bus: &Registry) {
+    bus.emit::<Error::Log::Storage::Occurred>(Fault::new(
+        "readable_log_read",
+        "The readable log could not be opened or read.",
+        true,
+    ));
+}
+
 pub(super) fn shutdown_retry(commands: &Receiver<NativeIntent>, diagnostics: &Registry) -> bool {
     loop {
         match commands.recv() {
             Ok(NativeIntent::Quit) => return true,
             Ok(NativeIntent::ShowLog) => diagnostics.emit::<Log::Session::History::Query>(Empty {}),
             Ok(NativeIntent::CloseLog) => diagnostics.emit::<Ui::Log::Window::Dismissed>(Empty {}),
+            Ok(NativeIntent::LogReadFailed) => report_log_read_failure(diagnostics),
             Ok(_) => diagnostics.emit::<Error::Dispatch::Validation::Occurred>(Fault::new(
                 "owner_closing",
                 "Only diagnostics and shutdown retry are available.",
