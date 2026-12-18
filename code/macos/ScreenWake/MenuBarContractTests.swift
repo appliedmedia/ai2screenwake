@@ -81,6 +81,7 @@ private func hoverFixtureCopy(protection: String = "Off") -> [String: String] {
     [
         "hover_protection_label": "No Sleep:", "hover_protection_value": protection,
         "hover_corner_label": "Block Sleep Corners:", "hover_corner_value": "Click to install",
+        "corner_intent": "install",
         "hover_version_label": "Version:", "hover_log_label": "Log:", "hover_site_label": "Website:",
     ]
 }
@@ -1308,6 +1309,7 @@ func runStatusHoverContracts(assets: URL) throws {
     try reopen()
     var installed = flags
     installed["corner_installed"] = true
+    updated["corner_intent"] = "toggle"
     updated["hover_corner_value"] = "Installed, On"
     updated.removeValue(forKey: "hover_log_value")
     updated.removeValue(forKey: "hover_log_path")
@@ -1395,6 +1397,7 @@ func runCornerControlContracts(assets: URL) throws {
     ] {
         var packet = text
         packet["corner_help"] = "Block Sleep Corners: \(state)"
+        packet["corner_intent"] = installed ? "toggle" : "install"
         var rendered = flags
         rendered["corner_installed"] = installed
         rendered["corner_on"] = on
@@ -1406,9 +1409,10 @@ func runCornerControlContracts(assets: URL) throws {
               "CornerControlProjection: \(state) tint, tooltip and accessibility must follow Rust")
         let before = inputs.count
         view.cornerItem.performClick(nil)
-        check(Array(inputs.dropFirst(before)) == [.activateCorners] && openedURLs.isEmpty &&
+        let expected: NativeIntent = installed ? .toggleCorners : .installCorners
+        check(Array(inputs.dropFirst(before)) == [expected] && openedURLs.isEmpty &&
               Set(NSApplication.shared.windows.map(ObjectIdentifier.init)) == windows,
-              "CornerControlRouting: every state emits one typed input, with no Swift window or URL effect")
+              "CornerControlRouting: \(state) must emit \(expected), with no Swift window or URL effect")
     }
     if !failures.isEmpty { throw MenuContractFailure.failed(failures.joined(separator: "\n")) }
     print("Given Block Sleep Corners in each trust and preference state, When clicked, Then the bracket control emits one typed input without opening a window or URL")

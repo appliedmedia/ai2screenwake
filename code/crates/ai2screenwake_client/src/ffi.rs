@@ -58,8 +58,8 @@ pub enum NativeIntent {
     QueryCorners,
     /// Refresh corner authorization for hover without retrying an unchanged guard.
     InspectCorners,
-    /// Install or toggle the Rust-owned corner preference from observed trust.
-    ActivateCorners,
+    /// Toggle only the Rust-owned corner preference, if still trusted.
+    ToggleCorners,
     /// Request existing explicit native resource cleanup.
     Quit,
     /// Report a native rendering fault through canonical errors.
@@ -370,6 +370,11 @@ impl Presentation {
             };
         let corner_enabled = self.status.is_some() && !self.closing;
         let corner_installed = self.corner_control.trusted == Some(true);
+        let corner_intent = if corner_installed {
+            "toggle"
+        } else {
+            "install"
+        };
         let protection_label = "No Sleep:";
         let corner_label = "Block Sleep Corners:";
         let version_label = "Version:";
@@ -410,6 +415,7 @@ impl Presentation {
             ("info_help".into(), "Open the AI2ScreenWake website".into()),
             ("info_url".into(), info_url.into()),
             ("corner_help".into(), corner_help.into()),
+            ("corner_intent".into(), corner_intent.into()),
             (
                 "cycle_preview".into(),
                 "Cycle TV: No Sleep, Can Sleep, Error preview".into(),
@@ -1004,8 +1010,8 @@ fn run_host(
                 NativeIntent::InspectCorners => {
                     bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {})
                 }
-                NativeIntent::ActivateCorners => {
-                    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {})
+                NativeIntent::ToggleCorners => {
+                    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {})
                 }
                 NativeIntent::CyclePreview if resources.is_some() && quit_deadline.is_none() => {
                     bus.emit::<Ui::Preview::Control::Activated>(Empty {});

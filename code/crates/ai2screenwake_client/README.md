@@ -2,7 +2,7 @@
 
 # Client owner foundation
 
-Block Sleep Corners uses the existing typed native seam. An explicit Install emits `Ui::Accessibility::Install::Begin`. The owner rejects a stale Install after an observed grant, rejects it during shutdown and requires its journal append before the native request. `Install::End` records only that the macOS prompt API was called. It does not set trust, request basic power work or open an app window.
+Block Sleep Corners uses the existing typed native seam. Rust projects Install or Toggle with the bracket label. AppKit forwards that intent. Install emits `Ui::Accessibility::Install::Begin`; Toggle emits `Ui::Accessibility::Toggle::Begin`. The owner rejects Install after an observed grant and rejects Toggle after an observed loss of trust. Neither changes into the other. Install requires its journal append before the native request. `Install::End` records only that the macOS prompt API was called. It does not set trust, request basic power work or open an app window.
 
 Menu and hover refreshes use `Power::Corners::Access::{Query,Queried}` with nonprompting trust. Only these observations can change the Installed label. `Power::Corners::Guard::{Configure,Configured}` reconciles preference and trust with the current confirmed-On acquisition. The native handler checks current admission before filtering, without applying or releasing idle assertions. `CornerLoss` and `CornerConfigured` carry the optional source's installation ID independently of basic Apply. An obsolete source cannot clear its replacement, and a lost replacement cannot become healthy when its delayed Configure result arrives.
 

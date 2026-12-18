@@ -67,6 +67,17 @@ Feature: Generated native menu follows observed owner state
     When a new hover Install arrives after trust is revoked
     Then the eligible retry requests permission exactly once without opening an app window
 
+  @corner_prompt @corner_intent @real_host
+  Scenario Outline: A stale rendered <intent> retains its meaning at typed host ingress
+    Given the typed native host uses a controlled corner owner
+    When a rendered <intent> reaches the typed host after trust changes
+    Then the delayed corner input neither prompts nor changes the preference
+
+    Examples:
+      | intent  |
+      | Install |
+      | Toggle  |
+
   @hover_links @hover_triad
   Scenario: First denied hover does not retry the optional guard after basic On
     Given a controlled corner owner that is On
@@ -171,10 +182,16 @@ Feature: Generated native menu follows observed owner state
 
   @corner_control
   Scenario: A Configure whose own journal append fails cannot install filtering
-    Given a controlled corner owner with a Configure-failing journal
+    Given a controlled corner owner with a rejected Configure append
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     Then failed Configure persistence prevents filter activation without skipping basic cleanup
+
+  @corner_prompt @corner_intent
+  Scenario: An Install whose own journal append fails cannot request permission
+    Given a controlled corner owner with a rejected Install append
+    When the hover Install link is activated
+    Then the Install append failure is attributed without a prompt or a completion
 
   @corner_control
   Scenario: Ordinary menu rendering advertises explicit Install without prompting

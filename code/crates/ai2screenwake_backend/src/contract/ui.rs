@@ -73,8 +73,12 @@ pub mod Accessibility {
     pub mod Control {
         action!(Query, super::super::super::Empty, true);
         action!(Inspect, super::super::super::Empty, true);
-        action!(Activated, super::super::super::Empty, true);
         action!(Changed, super::super::CornerControlPresentation, false);
+    }
+
+    /// An explicit change to the trusted corner preference, not a permission request.
+    pub mod Toggle {
+        action!(Begin, super::super::super::Empty, true);
     }
 
     /// One explicit request for the OS-owned Accessibility prompt.

@@ -1177,6 +1177,65 @@ fn stale_hover_install_is_rejected(world: &mut Menu) {
     }));
 }
 
+#[given("the typed native host uses a controlled corner owner")]
+fn controlled_corner_host(world: &mut Menu) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target");
+    start_host_in(world, &root, world.corner_power.clone());
+}
+
+#[when(expr = "a rendered {word} reaches the typed host after trust changes")]
+fn delayed_typed_corner_intent(world: &mut Menu, intent: String) {
+    let (initial_trust, input) = match intent.as_str() {
+        "Install" => (false, NativeIntent::InstallCorners),
+        "Toggle" => (true, NativeIntent::ToggleCorners),
+        _ => panic!("unknown rendered corner intent"),
+    };
+    refresh_corner_host(world, initial_trust);
+    assert_eq!(
+        last(world).text["corner_help"],
+        if initial_trust {
+            "Block Sleep Corners: On"
+        } else {
+            "Block Sleep Corners: Install"
+        }
+    );
+    refresh_corner_host(world, !initial_trust);
+    world.host.as_ref().unwrap().emit(input);
+    refresh_corner_host(world, !initial_trust);
+}
+
+fn refresh_corner_host(world: &Menu, trusted: bool) {
+    world
+        .corner_power
+        .corners
+        .trusted
+        .store(trusted, Ordering::SeqCst);
+    let before = world.view.0.lock().unwrap().len();
+    world
+        .host
+        .as_ref()
+        .unwrap()
+        .emit(NativeIntent::InspectCorners);
+    wait_view(&world.view, |frames| {
+        frames[before..]
+            .iter()
+            .any(|frame| frame.flags.get("corner_installed") == Some(&trusted))
+    });
+}
+
+#[then("the delayed corner input neither prompts nor changes the preference")]
+fn delayed_typed_corner_input_is_rejected(world: &mut Menu) {
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    let frames = world.view.0.lock().unwrap();
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.flags.get("corner_on") == Some(&true)),
+        "a stale Install must not toggle the preference"
+    );
+    assert_eq!(frames.last().unwrap().text["status"], "Mode: Can Sleep");
+}
+
 #[when("a new hover Install arrives after trust is revoked")]
 fn hover_install_after_revocation(world: &mut Menu) {
     corner_trust(world, "denied".into());
@@ -1253,6 +1312,14 @@ fn corner_control_state(world: &mut Menu, state: String) {
         format!("Block Sleep Corners: {state}")
     );
     assert_eq!(frame.flags["corner_installed"], state != "Install");
+    assert_eq!(
+        frame.text["corner_intent"],
+        if state == "Install" {
+            "install"
+        } else {
+            "toggle"
+        }
+    );
     assert!(frame.flags["corner_enabled"]);
     assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 0);
     assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
@@ -1270,14 +1337,14 @@ fn corner_control_state(world: &mut Menu, state: String) {
 fn corner_cycle(world: &mut Menu) {
     let bus = world.bus.as_ref().unwrap();
     assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: On");
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
     assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: Off");
     assert!(!last(world).flags["corner_on"]);
     assert_eq!(
         world.corner_power.corners.stops.load(Ordering::SeqCst),
         usize::from(world.corner_on)
     );
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
     assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: On");
     assert!(last(world).flags["corner_on"]);
 }
@@ -1317,7 +1384,7 @@ fn disable_corner_control(world: &mut Menu) {
         .bus
         .as_ref()
         .unwrap()
-        .emit::<Ui::Accessibility::Control::Activated>(Empty {});
+        .emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
     assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: Off");
 }
 
@@ -1340,12 +1407,12 @@ fn corner_disabled_admission(world: &mut Menu) {
 fn queued_corner_preferences(world: &mut Menu) {
     let bus = world.bus.as_ref().unwrap();
     let once = AtomicBool::new(false);
-    bus.observe_action::<Ui::Accessibility::Control::Activated>(move |_, events| {
+    bus.observe_action::<Ui::Accessibility::Toggle::Begin>(move |_, events| {
         if !once.swap(true, Ordering::SeqCst) {
-            events.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+            events.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
         }
     });
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
 }
 
 #[then("only the newest On preference runs without filter or assertion churn")]
@@ -1355,15 +1422,6 @@ fn newest_corner_preference(world: &mut Menu) {
     assert_eq!(world.corner_power.corners.stops.load(Ordering::SeqCst), 0);
     assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
     assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
-}
-
-#[when("the Install corner icon is activated")]
-fn install_corner_control(world: &mut Menu) {
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Ui::Accessibility::Control::Activated>(Empty {});
 }
 
 #[then("one native prompt does not grant trust or change basic protection")]
@@ -1399,6 +1457,7 @@ fn grant_corner_trust(world: &mut Menu) {
 }
 
 #[when("the hover Install link is activated")]
+#[when("the Install corner icon is activated")]
 fn install_from_hover(world: &mut Menu) {
     world
         .bus
@@ -1469,20 +1528,32 @@ fn hover_after_prompt(world: &mut Menu) {
     );
 }
 
-#[given("a controlled corner owner with a Configure-failing journal")]
-fn failed_configure_journal(world: &mut Menu) {
-    struct Journal;
+#[given(expr = "a controlled corner owner with a rejected {word} append")]
+fn failed_corner_journal(world: &mut Menu, action: String) {
+    struct Journal {
+        reject_install: bool,
+    }
     impl ai2screenwake_client::contract::ActionJournal for Journal {
         fn history(&self) -> Result<ai2screenwake_client::contract::JournalHistory, Fault> {
             Ok(Default::default())
         }
         fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
-            if envelope
-                .payload::<Power::Corners::Guard::Configure>()?
-                .is_some()
-            {
+            let failed = if self.reject_install {
+                envelope
+                    .payload::<Ui::Accessibility::Install::Begin>()?
+                    .is_some()
+            } else {
+                envelope
+                    .payload::<Power::Corners::Guard::Configure>()?
+                    .is_some()
+            };
+            if failed {
                 Err(Fault::new(
-                    "test_configure_append",
+                    if self.reject_install {
+                        "test_install_append"
+                    } else {
+                        "test_configure_append"
+                    },
                     "Controlled corner append failed.",
                     false,
                 ))
@@ -1491,22 +1562,29 @@ fn failed_configure_journal(world: &mut Menu) {
             }
         }
     }
-    world.corner_on = true;
+    let reject_install = match action.as_str() {
+        "Install" => true,
+        "Configure" => false,
+        _ => panic!("unknown corner journal fault"),
+    };
+    world.corner_on = !reject_install;
     let native = Arc::new(MacPower::with_api(world.corner_power.clone()));
     let bus = ai2screenwake_client::runtime::start_with_journal(
         Some(native),
         ai2screenwake_client::runtime::RuntimeOptions::default(),
-        Some(Arc::new(Journal)),
+        Some(Arc::new(Journal { reject_install })),
     )
     .unwrap();
     bus.observe(world.queue_trace.clone());
     world.subscription = Some(observe_menu(&bus, Arc::new(Forward(world.view.clone()))));
-    bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
-    wait_view(&world.view, |frames| {
-        frames
-            .last()
-            .is_some_and(|frame| frame.text["status"] == "Mode: No Sleep")
-    });
+    if world.corner_on {
+        bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
+        wait_view(&world.view, |frames| {
+            frames
+                .last()
+                .is_some_and(|frame| frame.text["status"] == "Mode: No Sleep")
+        });
+    }
     world.bus = Some(bus);
 }
 
@@ -1540,6 +1618,49 @@ fn failed_configure_no_filter(world: &mut Menu) {
     assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
     let _ = owner_control::<Power::Session::Protection::TurnOff>(world);
     assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 2);
+}
+
+#[then("the Install append failure is attributed without a prompt or a completion")]
+fn failed_install_does_not_prompt(world: &mut Menu) {
+    let install_failure = |entry: &KvEnvelope| {
+        entry
+            .payload::<Error::Native::Corners::Occurred>()
+            .unwrap()
+            .filter(|fault| fault.fault_code == "test_install_append")
+    };
+    let entries = world.queue_trace.0.lock().unwrap();
+    let (entries, _) = world
+        .queue_trace
+        .1
+        .wait_timeout_while(entries, Duration::from_secs(2), |entries| {
+            !entries.iter().any(|entry| install_failure(entry).is_some())
+        })
+        .unwrap();
+    let begin = entries
+        .iter()
+        .find(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Install::Begin>()
+                .unwrap()
+                .is_some()
+        })
+        .expect("the explicit Install must enter dispatch");
+    let rendered = serde_json::to_value(begin).unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.correlation().unwrap() == begin.correlation().unwrap()
+            && install_failure(entry)
+                .is_some_and(|fault| fault.failed_genus.as_deref() == rendered["_genus"].as_str())
+    }));
+    drop(entries);
+    let _ = owner_control::<Power::Session::Protection::Query>(world);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert!(
+        !world.queue_trace.0.lock().unwrap().iter().any(|entry| entry
+            .payload::<Ui::Accessibility::Install::End>()
+            .unwrap()
+            .is_some()),
+        "a failed append must not record a permission request"
+    );
 }
 
 #[when(expr = "an explicit information activation completes with {word}")]
@@ -3466,6 +3587,15 @@ fn actual_host_missing_parent_in(world: &mut Menu, project: &std::path::Path) {
 }
 
 fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
+    start_host_in(world, root, world.host_power.clone());
+    assert!(world.host_power.held.lock().unwrap().is_empty());
+    assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
+    println!(
+        "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
+    );
+}
+
+fn start_host_in(world: &mut Menu, root: &std::path::Path, power: Arc<dyn PowerApi>) {
     std::fs::create_dir_all(root).unwrap();
     let directory = tempfile::Builder::new()
         .prefix("u")
@@ -3499,7 +3629,7 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
         NativeHost::with_native(
             Box::new(Forward(world.view.clone())),
             location,
-            Arc::new(MacPower::with_api(world.host_power.clone())),
+            Arc::new(MacPower::with_api(power)),
         )
         .unwrap(),
     );
@@ -3511,11 +3641,6 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
                 .is_some_and(|s| s == "AI2ScreenWake protection: Off")
         })
     });
-    assert!(world.host_power.held.lock().unwrap().is_empty());
-    assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
-    println!(
-        "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
-    );
 }
 
 #[then("the hover panel names the existing owner log without journaling its path")]

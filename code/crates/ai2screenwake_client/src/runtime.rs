@@ -171,7 +171,7 @@ impl Owner {
         }
     }
 
-    fn activate_corners(&mut self, events: &Emitter) {
+    fn toggle_corners(&mut self, events: &Emitter) {
         if self.closing {
             events.error::<Error::Native::Corners::Occurred>(Fault::new(
                 "corner_control_closing",
@@ -179,7 +179,11 @@ impl Owner {
                 true,
             ));
         } else if self.corner_control.trusted != Some(true) {
-            events.emit::<Ui::Accessibility::Install::Begin>(Empty {});
+            events.error::<Error::Native::Corners::Occurred>(Fault::new(
+                "accessibility_not_trusted",
+                "Accessibility access is not enabled.",
+                true,
+            ));
         } else if self.advance_corner_revision(events) {
             self.corner_control.enabled = !self.corner_control.enabled;
             events.emit::<Ui::Accessibility::Control::Changed>(self.corner_control.clone());
@@ -1376,12 +1380,13 @@ pub(crate) fn build_owner(
             .query_corners(false, events);
         Ok(())
     })?;
+    builder.require::<Ui::Accessibility::Toggle::Begin>();
     let corners = owner.clone();
-    builder.on::<Ui::Accessibility::Control::Activated>(move |_, events| {
+    builder.on::<Ui::Accessibility::Toggle::Begin>(move |_, events| {
         corners
             .lock()
             .expect("owner poisoned")
-            .activate_corners(events);
+            .toggle_corners(events);
         Ok(())
     })?;
     let corners = owner.clone();

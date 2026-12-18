@@ -297,6 +297,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var hoverPanel: StatusHoverPanel?
     private var hoverRows: [StatusHoverRow] = []
     private var canInspectCorners = false
+    private var cornerIntent: NativeIntent?
     private var hoverQuit: HoverQuit?
     private var eventMonitor: Any?
     private(set) var menuAnchor: NSRect?
@@ -686,7 +687,9 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     @objc private func showInfo() { emit(.openInfo) }
-    @objc private func activateCorners() { emit(.activateCorners) }
+    @objc private func activateCorners() {
+        if let cornerIntent { emit(cornerIntent) }
+    }
 
     @objc func showLog() {
         popover.performClose(nil)
@@ -709,6 +712,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             suspendStatusHoverForQuit()
             cancelPress()
             hasProjection = false
+            cornerIntent = nil
             hideLog()
             terminate()
             return
@@ -761,11 +765,20 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             emit(flags["open_info"] == true ? .infoFailed : .rendererFailed)
             return
         }
+        let renderedCornerIntent: NativeIntent
+        switch text["corner_intent"] {
+        case "install": renderedCornerIntent = .installCorners
+        case "toggle": renderedCornerIntent = .toggleCorners
+        default:
+            emit(.rendererFailed)
+            return
+        }
         canInspectCorners = flags["corner_enabled"] == true
+        cornerIntent = canInspectCorners ? renderedCornerIntent : nil
         hoverRows = [
             StatusHoverRow(label: protectionLabel, value: protection),
             StatusHoverRow(label: cornerLabel, value: corners,
-                           intent: !installed && canInspectCorners ? .installCorners : nil),
+                           intent: cornerIntent == .installCorners ? .installCorners : nil),
             StatusHoverRow(label: versionLabel, value: version),
             StatusHoverRow(label: logLabel, value: text["hover_log_value"] ?? showLog,
                            intent: .showLog, path: text["hover_log_path"]),

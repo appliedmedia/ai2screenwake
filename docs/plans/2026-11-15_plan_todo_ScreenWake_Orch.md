@@ -33,13 +33,15 @@
 
 ### U24 Block Sleep Corners
 
-The 2026-12-18 approved dispatch `task_1dabc3a43683` / `ctx_77c9925bac36` assigns one source commit from `80f982bf64a7513e68c2d5e25cc9cb2bdf95832d` on `block-sleep-corners`. Baseline: `mod:c72+s85='copilot:gpt-6.2-sol:1M:max'`. The Copilot session reports `gpt-6.2-sol`, `max`, `long_context` and a 922,000-token prompt limit. Total context capacity is unverified. The U23 direct-main waiver does not apply. The coordinator owns integrated checks, review, PR, merge and cleanup.
+Startup receipt `msg_682c335eb024` (`task_3f4379bf475f` / `ctx_09b763cc5304`) verifies the `block-sleep-corners` worktree and comparison base `80f982bf64a7513e68c2d5e25cc9cb2bdf95832d`. The 2026-12-18 approved source dispatch `task_1dabc3a43683` / `ctx_77c9925bac36` returned `msg_9950b30f36d7` for `2434f87e9fc0db45366907c93eb55672336285c9`. Baseline: `mod:c72+s85='copilot:gpt-6.2-sol:1M:max'`. The Copilot session reports `gpt-6.2-sol`, `max`, `long_context` and a 922,000-token prompt limit. Total context capacity is unverified. The U23 direct-main waiver does not apply. The coordinator owns integrated checks, review, PR, merge and cleanup.
 
-The top-left button shows a four-corner bracket with no arrows. The hover values are `Click to install`, `Installed, On` and `Installed, Off`. Only explicit Install with missing trust calls the native permission request. `Ui::Accessibility::Install::End` records the call, not a grant. Reflect Installed only from nonprompting trust. Keep passive hover and menu refreshes, trusted preference toggles and stale-link rejection. Keep the saver-only guard and independent No Sleep. The app does not write permissions, open a Settings URL or present a drag window or instructions.
+The top-left button shows a four-corner bracket with no arrows. The hover values are `Click to install`, `Installed, On` and `Installed, Off`. Swift sends the Install or Toggle intent that Rust rendered for the bracket. The owner rejects stale intents without switching operations. Only explicit Install with missing trust calls the native permission request. `Ui::Accessibility::Install::End` records the call, not a grant. Reflect Installed only from nonprompting trust. Keep passive hover and menu refreshes, trusted preference toggles and stale-link rejection. Keep the saver-only guard and independent No Sleep. The app does not write permissions, open a Settings URL or present a drag window or instructions.
 
 [Apple's November 16, 2026 macOS 27.3 beta 2 announcement](<https://developer.apple.com/news/?id=oqng0zjk>) documents the separate Accessibility setting and selection of the requesting app in System Settings. The installed macOS 27.2 SDK header `AXUIElement.h` documents `AXIsProcessTrustedWithOptions` and `kAXTrustedCheckOptionPrompt`. It says prompting is asynchronous and does not affect the call's return value. The check host reports macOS 27.3 (`26C62`). None of this proves a live request, grant or filter effect on the signed app. This dispatch does not click the actual permission flow.
 
-On unchanged production, `cargo test --locked -p ai2screenwake_client --features ffi --test ui -- --tags '@corner_prompt' --concurrency 3 --color never` failed all six selected scenarios on the old label or missing permission request. It exited 101 in 0.73 seconds after 10.67 seconds of preparation. The compiled AppKit harness with `--installer-only` rejected the old symbol in 0.56 seconds, exit 1. Corrected source passed 26 affected Gherkin scenarios / 120 steps and the focused AppKit corner and hover contracts. The canonical release build and affected checks run after the source commit. Live permission, filter behavior and delivery remain separate.
+On unchanged production, `cargo test --locked -p ai2screenwake_client --features ffi --test ui -- --tags '@corner_prompt' --concurrency 3 --color never` failed all six selected scenarios on the old label or missing permission request. It exited 101 in 0.73 seconds after 10.67 seconds of preparation. The compiled AppKit harness with `--installer-only` rejected the old symbol in 0.56 seconds, exit 1. Corrected source passed 26 affected Gherkin scenarios and 120 steps and the focused AppKit corner and hover contracts. Source receipt `msg_9950b30f36d7` records the committed release build and spot results.
+
+At the same `2434f87e9fc0db45366907c93eb55672336285c9` head, `cargo xtask sanity` passed 25 scenarios and 81 steps. The sole pre-triad `cargo xtask check` passed at attempt `1797623894251-38571`: 408 scenarios, 1,383 steps, 35 AppKit groups, 178.79 runner seconds and 179.12 wall seconds. See `target/check-evidence/1797623894251-38571-summary.json` and [the sole triad correction](<#u24-triad-and-sole-correction>). Live permission, saver-corner efficacy and delivery remain separate.
 
 ### U23 readable log delivery
 
@@ -198,6 +200,16 @@ The coordinator observed m4 holding both idle assertions continuously for 42:01:
 
 The installed app is ad-hoc signed with its cdhash as the designated requirement. Its Accessibility grant does not carry across rebuilds. Corner protection was off on m4 until AndrewC re-added AI2ScreenWake on 2026-12-11. The coordinator then observed the enabled modifying mouse-moved event tap. On the same date, m3 and m5 were both in No Sleep with the same top-right corner and had no AI2ScreenWake event tap. These observations do not change G1 acceptance.
 
+### 2026-12-18 INT-0031: Use the macOS Accessibility request
+
+* Mistake: The former drag installer relied on an older System Settings workflow. The first U24 source also sent one generic bracket input. If observed trust changed before a render arrived, Rust could turn a labeled Install into a preference toggle or a labeled Toggle into a permission prompt.
+* Correction: The [approved U24 dispatch](<#u24-block-sleep-corners>) replaces the drag window with the public macOS Accessibility request. Apple documents selecting the requesting app in System Settings on macOS 27.3. Forward the rendered intent and reject it if current trust no longer permits it.
+* Corrective actions:
+  * `[x]` The U24 source commit removes the drag window, permission timer and separate Settings link. It supersedes the drag-window procedure in [INT-0027](<#2026-12-14-int-0027-bring-the-drag-window-forward>). Its historical window-order evidence remains unchanged.
+  * `[x]` The [sole triad correction](<#u24-triad-and-sole-correction>) splits Install and Toggle. It preserves passive trust checks, the four-corner bracket, independent No Sleep and the existing saver-only filter.
+  * `[x]` The [`@corner_prompt` Rust requirements](<../../code/crates/ai2screenwake_client/tests/features/ui.feature>) use typed host input for both stale directions and check the failed Install append. The [nonpresenting AppKit contract](<../../code/macos/ScreenWake/MenuBarContractTests.swift>) checks the rendered intent for each bracket state.
+  * `[_]` Live grant and saver-corner efficacy still need a signed-app witness. No live permission click is part of this correction.
+
 ### 2026-12-14 INT-0030: Keep the complete readable log
 
 * Mistake: The readable file kept only a recent view and could lose entries before the next open. The installed example had 202 lines, ending with an omission notice. This supersedes the log order in [INT-0008](<#2026-11-18-int-0008-fix-actual-held-input-preview-control-and-newest-first-logs>).
@@ -238,6 +250,7 @@ The installed app is ad-hoc signed with its cdhash as the designated requirement
   * `[x]` PR #18 landed `InstallerOrdersFrontOnce` and `InstallerCancelsWhileOpeningSettings`. See the [merge readback](<#u20-triad-and-sole-correction>).
 * Initial regression on `86764f8`: The Swift contract harness compiled in 5.39 seconds and exited 1 in 0.61 seconds. That first check expected a higher window level.
 * Source validation on `e7008ea`: Three installer groups passed in 0.57 seconds after 5.51 seconds of compilation. Optimized production Swift compiled in 2.27 seconds. The [triad correction](<#u20-triad-and-sole-correction>) replaces the floating-level expectation.
+* [INT-0031](<#2026-12-18-int-0031-use-the-macos-accessibility-request>) supersedes this drag-window procedure. The earlier result remains a historical record.
 
 ### 2026-12-13 INT-0026: Separate Escape from mouse presses
 
@@ -853,7 +866,7 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
   * 2.5. Rust supplies exactly four status-help bullets: No Sleep, Block Sleep Corners, Version and Website. No Sleep shows observed protection and its safe error, or identifies an intentional Error preview. The corner bullet reports installation and preference, not filter readiness. Version is the compiled version. Website is `https://ai2sw.info`. The separate TV accessibility label and mode text are unchanged.
   * 2.6. Use standard AppKit key handling during a status-item press per [AndrewC's 2026-12-13 decisions](<#autodecisions>). Do not preserve queued keys or use a key to cancel the press. Keep keyboard and Accessibility activation.
   * 2.7. Escape closes the dropdown or sends the log window's existing Close intent. The Rust render hides the log.
-  * 2.8. The top-left Block Sleep Corners control uses four brackets without arrows. Explicit Install uses public `AXIsProcessTrustedWithOptions` and `kAXTrustedCheckOptionPrompt` only after a nonprompting check finds missing trust. Do not add a custom window, drag, explanation, a separate Settings link or app-written permissions.
+  * 2.8. The top-left Block Sleep Corners control uses four brackets without arrows. Swift forwards the Rust-projected Install or Toggle intent. The owner rejects an intent if observed trust no longer permits it. Explicit Install uses public `AXIsProcessTrustedWithOptions` and `kAXTrustedCheckOptionPrompt` only after a nonprompting check finds missing trust. Do not add a custom window, drag, explanation, a separate Settings link or app-written permissions.
   * 2.9. After the same hover dwell, show the popup below the TV and inside its display. Do not take focus or activate the app. Keep the popup open over the TV, across the gap, and inside the panel, including during link presses. Dismiss it outside those areas, on TV press, before dispatching a link action, when the dropdown opens, or on Quit. Keep the TV accessibility help and dropdown tooltips.
   * 2.10. Refresh trust once per new hover without prompting. Passive hover does not retry the guard on a first denial or unchanged trust. Show `Click to install` only without observed trust, else `Installed, On` or `Installed, Off`. The owner refuses a stale link after a grant without changing the preference. The `Log:` row comes before `Website`. Show the end of the file path in the link and the full path in its help. Use `Log:` in the accessibility label. If the path is not available, use `Log...` for the link. The link opens the same log window as the dropdown button. Do not journal or forward the hover path.
 * 3. Environment
@@ -921,6 +934,8 @@ Status: inProgress. Source `33872e3` completed literal `cargo xtask check` once:
 [U17](<#u17-standard-appkit-key-handling>) and [U19](<#u19-escape-on-app-windows>) merged together in PR #17 at `86764f8`. Their source check and triad are complete. [U16 delivery](<#u16-delivery>) and [U18 fleet deployment](<#u18-fleet-deployment>) are also complete.
 
 [U20](<#2026-12-14-int-0027-bring-the-drag-window-forward>) completed its full check and [one triad](<#u20-triad-and-sole-correction>) on `e7008ea`. PR #18 merged the correction. [U23](<#u23-readable-log-delivery>) has its own triad and direct-main waiver.
+
+[U24](<#u24-block-sleep-corners>) completed same-head sanity, the sole full check and the triad at `2434f87e9fc0db45366907c93eb55672336285c9`. The [sole correction](<#u24-triad-and-sole-correction>) covers all findings. Only the final build, sanity and affected spots follow the fix commit.
 
 The `installer-section-layout` batch merged as PR #14 at `87ac5e0`. Its separate normal receipt is `target/installer-integration/result.json`, and sole handling `task_9759c6771bba`/`ctx_f868c36adf03` has its historical check in `target/polish-fix/result.json`. Its consumed triad findings follow.
 
@@ -1017,6 +1032,20 @@ Readback in the consolidated fix slot: `git worktree list --porcelain` contains 
 * Regression artifact: `CompleteOrDiscard` documentation guard over this master's six-root Prior-work disposition ledger and D9 cleanup gate; it requires an explicit disposition per original root and keeps pending cleanup unchecked. Final real regression evidence is the coordinator's exact root/branch/Orca absence readback, not this document alone.
 
 ## Review findings
+
+### U24 triad and sole correction
+
+Comparison base `80f982bf64a7513e68c2d5e25cc9cb2bdf95832d`. Triad input `2434f87e9fc0db45366907c93eb55672336285c9`, tree `f5dbaf0153ee6283cd1824d2c3807200414d5de5`. The [U24 ledger](<#u24-block-sleep-corners>) records the same-head sanity, full check and source receipt.
+
+* ARCH startup `msg_798b9d7af159`, task `task_3c3512978e3d` / `ctx_42e21e4a962e`, review `msg_eb218ba21a51`. ARCH-001 (P2): Rust projects distinct bracket intents. Swift sends the rendered intent, and the owner rejects either stale direction instead of converting it.
+* PROC startup `msg_6b8b3b7416f7`, task `task_973a74c76aa5` / `ctx_2eb3490de8da`, review `msg_a49ffcd8b1e6`. PROCESS-001 (P3): The ledger ties source and check receipts to the triad input. PROCESS-002 (P3): [INT-0031](<#2026-12-18-int-0031-use-the-macos-accessibility-request>) records the corrected flow and superseded drag procedure.
+* QUAL startup `msg_0366bf38f74b`, task `task_df5184d44a49` / `ctx_cae4fb7b3c2d`, review `msg_62ba10fcd24d`. QUAL-001 (P3): Both stale directions run through `NativeHost::emit` with controlled trust. QUAL-002 (P3): The failed Install append produces a correlated error, zero prompts and zero `Install::End` observations.
+
+Sole fix `task_2b8d6a00c78a` / `ctx_8cb666871482`. Baseline: `mod:c72+s85='copilot:gpt-6.2-sol:1M:max'`. Actual session: Copilot `gpt-6.2-sol`, effort `max`, tier `long_context`, observed prompt limit 922,000 tokens. Total context capacity is unverified.
+
+On unchanged `2434f87`, `@corner_intent` passed two of three scenarios and eight of nine steps. The stale Toggle made one request instead of zero. Exit 101 in 1.24 seconds after 1.41 seconds of preparation. The AppKit `--corner-controls-only` test expected Install but got the generic click. Exit 1 in 0.38 seconds after 7.82 seconds of preparation. Logs are `target/u24-triad-fix/rust-red-corrected.log` and `target/u24-triad-fix/appkit-red.log`. The corrected Rust selection passed all three scenarios and nine steps in 5.29 seconds including compilation.
+
+The fix dispatch returns the final build, sanity and spot results for its committed SHA. No second local triad or full check is authorized. The coordinator owns the PR and `M:mergeit`. The U23 waiver does not apply.
 
 ### U23 triad and sole correction
 
@@ -1617,7 +1646,7 @@ Historical master-only amendment receipt: Task `task_a8572aee9e76`, Dispatch `ct
 
 * U22 is merged. The installed m5 witness for hover, link clicks and log-name truncation remains open. See [INT-0029](<#2026-12-14-int-0029-refresh-corner-trust-on-hover>).
 * [U23](<#u23-readable-log-delivery>) stays open until the coordinator reads back the push to main. Use the [sole correction and final validation](<#u23-triad-and-sole-correction>).
-* [U24](<#u24-block-sleep-corners>) has coordinator-owned review and delivery. Live grant and saver-corner prevention are not part of the source check.
+* [U24](<#u24-block-sleep-corners>) has coordinator-owned delivery after the [sole triad correction](<#u24-triad-and-sole-correction>) and final validation. Live grant and saver-corner prevention remain unverified.
 * Notification observation is evidenced in maintained source; background Dock dismissal is not established under the selected no-input/no-preference/no-focus bounds. No unused observer or unverified native effect is enabled.
 
 * U1 notice removal and U4 saver notification observation remain recorded done on m5. Parent-reported actual-app HID hold/short-click success at `eccd18f` and combined `116f9c2` does not close U2/U3 until the user confirms physically. U5 safe undo remains paused. U24 supersedes the U6 drag installer. Grant and filter efficacy remain unverified. Basic assertions and veto remain independent of optional corners, with no ordinary notice.
