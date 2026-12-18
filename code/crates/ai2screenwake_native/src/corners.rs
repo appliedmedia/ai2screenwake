@@ -157,16 +157,11 @@ impl Configuration {
 pub enum PermissionOutcome {
     /// No request was attempted: already granted, denied or caller-ineligible.
     Checked(Result<(), Fault>),
-    /// The eligible target-app request was attempted, whether granted or denied.
+    /// The native prompt was requested, with the trust observed before that request.
     Requested(Result<(), Fault>),
 }
 
 impl PermissionOutcome {
-    /// Whether this operation consumed the owner's one-shot request allowance.
-    pub fn request_attempted(&self) -> bool {
-        matches!(self, Self::Requested(_))
-    }
-
     /// Preserve the native permission result independently of request accounting.
     pub fn into_result(self) -> Result<(), Fault> {
         match self {
@@ -179,7 +174,7 @@ impl PermissionOutcome {
 pub trait CornerApi: Send + Sync + 'static {
     /// Read and validate current configuration without requesting permissions.
     fn configuration(&self) -> Result<Configuration, Fault>;
-    /// Check target-process filtering authority; production never requests a grant.
+    /// Check target-process trust. Only an admitted explicit Install may pass `true`.
     fn permission(&self, request: bool) -> PermissionOutcome;
     /// Install on this thread, returning only after source readiness is verified.
     fn install(

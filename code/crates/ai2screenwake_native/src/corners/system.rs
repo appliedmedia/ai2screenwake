@@ -8,6 +8,7 @@ use super::{
 use ai2screenwake_backend::contract::Fault;
 use core_foundation::{
     base::{CFRelease, CFType, CFTypeRef, TCFType},
+    boolean::CFBoolean,
     data::CFData,
     dictionary::{CFDictionary, CFDictionaryRef},
     number::CFNumber,
@@ -73,6 +74,8 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -140,7 +143,7 @@ impl CornerApi for SystemCorners {
         Configuration::from_preferences(actions, modifiers, displays()?)
     }
 
-    fn permission(&self, _request: bool) -> PermissionOutcome {
+    fn permission(&self, request: bool) -> PermissionOutcome {
         if unsafe { AXIsProcessTrusted() } != 0 {
             return PermissionOutcome::Checked(Ok(()));
         }
@@ -149,7 +152,15 @@ impl CornerApi for SystemCorners {
             "Enable AI2ScreenWake in System Settings.",
             true,
         );
-        PermissionOutcome::Checked(Err(denied))
+        if request {
+            let key = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
+            let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+            // The return value describes current trust, not the asynchronous prompt's outcome.
+            unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+            PermissionOutcome::Requested(Err(denied))
+        } else {
+            PermissionOutcome::Checked(Err(denied))
+        }
     }
 
     fn install(

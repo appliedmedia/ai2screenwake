@@ -3,13 +3,13 @@
 
 use crate::{
     NativePower, activity,
-    corners::{CornerApi, CornerGuard},
+    corners::{CornerApi, CornerGuard, PermissionOutcome},
     idle_veto::IdleVeto,
 };
 use ai2screenwake_backend::contract::{
     Apply, AssertionsObserved, ClockSample, CornerAuthorization, CornerConfigured,
-    CornerPreference, CornerRefresh, CornerRefreshed, Emitter, EntityId, Error, FailedApply, Fault,
-    IdleRequest, LifecycleAvailability, Outcome, Power, Ui, WeakEmitter,
+    CornerPreference, Emitter, Empty, EntityId, Error, FailedApply, Fault, IdleRequest,
+    LifecycleAvailability, Outcome, Power, Ui, WeakEmitter,
 };
 use std::sync::{Arc, Mutex};
 
@@ -27,21 +27,6 @@ pub enum AssertionKind {
 
 /// Injected OS calls, so resource-fault scenarios never need to alter the host.
 pub trait PowerApi: Send + Sync {
-    /// Running OS metadata for version-consistent copy, observed only through native Actions.
-    fn macos_major_version(&self) -> Result<u32, Fault> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::identity::macos_major_version()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Err(Fault::new(
-                "system_version_unavailable",
-                "The system version could not be read.",
-                true,
-            ))
-        }
-    }
     /// Explicit injected seams default to assertion-only fixtures; production supplies a guard.
     fn corners(&self) -> Option<Arc<dyn CornerApi>> {
         None
@@ -334,7 +319,7 @@ impl MacPower {
             let api = self.api.corners().ok_or_else(|| {
                 Fault::new(
                     "corner_refresh_unavailable",
-                    "Optional corner setup is unavailable.",
+                    "Optional corner filtering is unavailable.",
                     true,
                 )
             })?;
@@ -359,35 +344,34 @@ impl MacPower {
 impl NativePower for MacPower {
     fn query_accessibility(&self, events: Emitter) {
         let result = self.accessibility_permission();
-        let version = self.api.macos_major_version();
         if let Err(fault) = &result {
-            events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        }
-        if let Err(fault) = &version {
             events.error::<Error::Native::Corners::Occurred>(fault.clone());
         }
         events.emit::<Power::Corners::Access::Queried>(Ui::CornerTrust {
             trusted: result.is_ok(),
-            fault: version.as_ref().err().cloned().or_else(|| result.err()),
-            macos_major: version.ok(),
+            fault: result.err(),
         });
     }
 
-    fn check_accessibility(&self, check: Ui::SetupSession, events: Emitter) {
-        let result = self.accessibility_permission();
-        let version = self.api.macos_major_version();
-        if let Err(fault) = &result {
-            events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        }
-        if let Err(fault) = &version {
-            events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        }
-        events.emit::<Power::Corners::Access::Observed>(Ui::AccessibilityObservation {
-            session: check.session,
-            trusted: result.is_ok(),
-            fault: version.as_ref().err().cloned().or_else(|| result.err()),
-            macos_major: version.ok(),
-        });
+    fn request_accessibility(&self, events: Emitter) {
+        let fault = match self.api.corners().map(|api| api.permission(true)) {
+            Some(PermissionOutcome::Requested(_)) => {
+                events.emit::<Ui::Accessibility::Install::End>(Empty {});
+                return;
+            }
+            Some(PermissionOutcome::Checked(Ok(()))) => Fault::new(
+                "accessibility_already_trusted",
+                "Accessibility access is already enabled.",
+                true,
+            ),
+            Some(PermissionOutcome::Checked(Err(fault))) => fault,
+            None => Fault::new(
+                "accessibility_unavailable",
+                "The Accessibility request is unavailable.",
+                true,
+            ),
+        };
+        events.error::<Error::Native::Corners::Occurred>(fault);
     }
 
     fn configure_corners(&self, preference: CornerPreference, events: Emitter) {
@@ -438,18 +422,6 @@ impl NativePower for MacPower {
         });
     }
 
-    fn refresh_corners(&self, refresh: CornerRefresh, events: Emitter) {
-        let (installation_id, result) = self.reconcile_corners(&refresh.authorization, &events);
-        if let Err(fault) = &result {
-            events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        }
-        events.emit::<Power::Corners::Guard::Refreshed>(CornerRefreshed {
-            installation_id,
-            refresh,
-            ready: result.as_ref().is_ok_and(|ready| *ready),
-            fault: result.err(),
-        });
-    }
     fn authorize_corners(&self, authorization: CornerAuthorization) {
         let mut veto_failure = None;
         let mut held = self.held.lock().expect("native ownership poisoned");

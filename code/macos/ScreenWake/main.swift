@@ -1,77 +1,38 @@
 // main.swift Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 import AppKit
 
-// A logged cancellation can revoke native setup even after admission.
-final class SetupDelivery: @unchecked Sendable {
-    private enum State {
-        case pending, admitted, cancelled
-    }
-
-    private let lock = NSLock()
-    private var state: State = .pending
-
-    func cancel() {
-        lock.withLock { state = .cancelled }
-    }
-
-    func begin() -> Bool {
-        lock.withLock {
-            guard state == .pending else { return false }
-            state = .admitted
-            return true
-        }
-    }
-
-    var isCancelled: Bool { lock.withLock { state == .cancelled } }
-}
-
 final class ObservedMenu: NativeObserver, @unchecked Sendable {
     @MainActor private weak var controller: MenuBarController?
-    @MainActor private var pending: (text: [String: String], flags: [String: Bool], setup: SetupDelivery?)?
+    @MainActor private var pending: (text: [String: String], flags: [String: Bool])?
     @MainActor var onTermination: (() -> Void)?
     @MainActor var onTerminationRejected: (() -> Void)?
-    private let deliveryLock = NSLock()
-    private var setupDelivery: SetupDelivery?
 
     @MainActor
     func attach(_ controller: MenuBarController) {
         self.controller = controller
         if let pending {
             self.pending = nil
-            controller.render(text: pending.text, flags: pending.flags, setup: pending.setup)
+            controller.render(text: pending.text, flags: pending.flags)
         }
     }
 
     @MainActor
-    func receive(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
+    func receive(text: [String: String], flags: [String: Bool]) {
         if flags["terminate"] == true {
             onTermination?()
         } else {
             if flags["termination_failed"] == true { onTerminationRejected?() }
             if let controller {
-                controller.render(text: text, flags: flags, setup: setup)
+                controller.render(text: text, flags: flags)
             } else {
-                pending = (text, flags, setup)
+                pending = (text, flags)
             }
         }
     }
 
     func observed(text: [String: String], flags: [String: Bool]) {
-        deliveryLock.lock()
-        if flags["cancel_setup"] == true {
-            setupDelivery?.cancel()
-            setupDelivery = nil
-            deliveryLock.unlock()
-            return
-        }
-        if flags["open_setup"] == true {
-            setupDelivery?.cancel()
-            setupDelivery = SetupDelivery()
-        }
-        let setup = flags["setup_visible"] == true ? setupDelivery : nil
-        deliveryLock.unlock()
         DispatchQueue.main.async { [weak self] in
-            self?.receive(text: text, flags: flags, setup: setup)
+            self?.receive(text: text, flags: flags)
         }
     }
 }
@@ -148,13 +109,13 @@ MainActor.assumeIsolated {
 do {
     guard CommandLine.arguments.count == 2 ||
           (CommandLine.arguments.count == 3 &&
-           ["--installer-only", "--status-hover-only", "--log-window-only"].contains(CommandLine.arguments[2])) else {
+           ["--corner-controls-only", "--status-hover-only", "--log-window-only"].contains(CommandLine.arguments[2])) else {
         throw MenuContractFailure.failed("contract harness requires the canonical asset directory")
     }
     let assets = URL(fileURLWithPath: CommandLine.arguments[1])
     switch CommandLine.arguments.dropFirst(2).first {
-    case "--installer-only":
-        try runInstallerWindowContracts(assets: assets)
+    case "--corner-controls-only":
+        try runCornerControlContracts(assets: assets)
     case "--status-hover-only":
         try runStatusHoverContracts(assets: assets)
     case "--log-window-only":

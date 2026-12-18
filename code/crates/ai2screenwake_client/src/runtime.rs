@@ -4,11 +4,11 @@
 
 use crate::contract::{
     ActionJournal, Apply, AssertionsObserved, CancellationObserved, ClockSample,
-    CornerAuthorization, CornerConfigured, CornerLoss, CornerPreference, CornerRefresh,
-    CornerRefreshed, CornerStatus, CorrelationId, Emitter, Empty, EntityId, Error, FailedApply,
-    Fault, IdGeneration, IdleObserved, IdleRequest, IdleVetoFailure, InterruptionObserved,
-    LifecycleAvailability, Outcome, OwnerClosed, Power, Registry, RegistryBuilder, RejectedApply,
-    SleepPhase, StartupError, State, Status, SuppressionRequest, Ui,
+    CornerAuthorization, CornerConfigured, CornerLoss, CornerPreference, CornerStatus,
+    CorrelationId, Emitter, Empty, EntityId, Error, FailedApply, Fault, IdGeneration, IdleObserved,
+    IdleRequest, IdleVetoFailure, InterruptionObserved, LifecycleAvailability, Outcome,
+    OwnerClosed, Power, Registry, RegistryBuilder, RejectedApply, SleepPhase, StartupError, State,
+    Status, SuppressionRequest, Ui,
 };
 use crate::projection::{Kind, Proofs, Requests};
 use ai2screenwake_native::{NativePower, contracts};
@@ -57,7 +57,6 @@ struct Owner {
     corner_installation: Option<(Apply, EntityId)>,
     protection_fault: Option<Fault>,
     veto_loss: Option<IdleVetoFailure>,
-    setup: crate::accessibility::Setup,
     corner_control: Ui::CornerControlPresentation,
     corner_query: Option<CornerQuery>,
     corner_configuration: Option<PendingCornerConfiguration>,
@@ -172,7 +171,7 @@ impl Owner {
         }
     }
 
-    fn activate_corners(&mut self, events: &Emitter) {
+    fn toggle_corners(&mut self, events: &Emitter) {
         if self.closing {
             events.error::<Error::Native::Corners::Occurred>(Fault::new(
                 "corner_control_closing",
@@ -180,13 +179,34 @@ impl Owner {
                 true,
             ));
         } else if self.corner_control.trusted != Some(true) {
-            events.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
+            events.error::<Error::Native::Corners::Occurred>(Fault::new(
+                "accessibility_not_trusted",
+                "Accessibility access is not enabled.",
+                true,
+            ));
         } else if self.advance_corner_revision(events) {
             self.corner_control.enabled = !self.corner_control.enabled;
-            self.setup.refresh = None;
             events.emit::<Ui::Accessibility::Control::Changed>(self.corner_control.clone());
             self.configure_corner_preference(events);
         }
+    }
+
+    fn admit_corner_install(&self) -> Result<(), Fault> {
+        if self.closing {
+            return Err(Fault::new(
+                "corner_control_closing",
+                "Corner controls are unavailable during shutdown.",
+                true,
+            ));
+        }
+        if self.corner_control.trusted == Some(true) {
+            return Err(Fault::new(
+                "accessibility_already_trusted",
+                "Accessibility access is already enabled.",
+                true,
+            ));
+        }
+        Ok(())
     }
 
     fn corners_configured(&mut self, mut result: CornerConfigured, events: &Emitter) {
@@ -216,7 +236,6 @@ impl Owner {
             if let Some(loss) = pending.loss.filter(|loss| {
                 loss.installation_id.is_some() && loss.installation_id == result.installation_id
             }) {
-                result.ready = false;
                 result.fault = Some(loss.fault);
             }
         }
@@ -225,7 +244,6 @@ impl Owner {
                 && loss.installation_id == result.installation_id
                 && result.preference.authorization.request.as_ref() == Some(&loss.request)
         }) {
-            result.ready = false;
             result.fault = Some(loss.fault.clone());
         }
         self.corner_installation = result
@@ -248,109 +266,6 @@ impl Owner {
         events.emit::<Power::Corners::Guard::Changed>(CornerStatus {
             fault: self.corner_loss.as_ref().map(|loss| loss.fault.clone()),
         });
-        if self.setup.view.visible && self.setup.view.trusted == Some(true) {
-            self.setup.view.guard_ready = result.ready;
-            self.setup.ready = result
-                .ready
-                .then(|| result.preference.authorization.request.clone())
-                .flatten();
-            self.setup.update_message(result.fault.as_ref());
-            self.setup.publish(events);
-        }
-    }
-
-    fn setup_observed(&mut self, result: Ui::AccessibilityObservation, events: &Emitter) {
-        let trusted = result.trusted;
-        if !self.setup.expecting(result.session) {
-            return;
-        }
-        if !self.setup.observed(result, events) {
-            self.observe_corner_trust(false, events);
-            return;
-        }
-        if !self.observe_corner_trust(trusted, events) || !self.corner_control.enabled {
-            return;
-        }
-        let Some(request) = self.active_corner_request() else {
-            return;
-        };
-        if self.setup.begin_refresh(&request) {
-            events.emit::<Power::Corners::Guard::Recheck>(CornerRefresh {
-                session: self.setup.view.session,
-                authorization: CornerAuthorization {
-                    revision: self.status.revision,
-                    request: Some(request),
-                },
-            });
-        }
-    }
-
-    fn setup_admits(&self, refresh: &CornerRefresh) -> bool {
-        self.setup.current(refresh.session)
-            && self.corner_control.enabled
-            && self.setup.view.trusted == Some(true)
-            && self.status.is_on == Some(true)
-            && self.status.state == State::On
-            && self.status.desired_on
-            && !self.closing
-            && self.in_flight.is_none()
-            && self.storage_fault.is_none()
-            && self.lifecycle_fault().is_none()
-            && !self.sleeping
-            && refresh
-                .authorization
-                .request
-                .as_ref()
-                .is_some_and(|request| {
-                    self.active.as_ref() == Some(request)
-                        && request.generation == self.generation
-                        && self.setup.refresh.as_ref() == Some(request)
-                })
-    }
-
-    fn setup_refreshed(&mut self, mut result: CornerRefreshed, events: &Emitter) {
-        if !self.setup_admits(&result.refresh) {
-            return;
-        }
-        if let Some(loss) = self.corner_loss.as_ref().filter(|loss| {
-            loss.installation_id.is_some()
-                && loss.installation_id == result.installation_id
-                && result.refresh.authorization.request.as_ref() == Some(&loss.request)
-        }) {
-            result.ready = false;
-            result.fault = Some(loss.fault.clone());
-        }
-        self.corner_installation = result.installation_id.map(|installation| {
-            (
-                result
-                    .refresh
-                    .authorization
-                    .request
-                    .clone()
-                    .expect("admitted refresh"),
-                installation,
-            )
-        });
-        self.setup.refresh = None;
-        self.setup.view.guard_ready = result.ready;
-        self.setup.ready = result.ready.then(|| {
-            result
-                .refresh
-                .authorization
-                .request
-                .clone()
-                .expect("admitted refresh")
-        });
-        if let Some(fault) = result.fault {
-            self.setup.update_message(Some(&fault));
-        } else if result.ready {
-            self.corner_loss = None;
-            self.setup.update_message(None);
-            events.emit::<Power::Corners::Guard::Changed>(CornerStatus { fault: None });
-        } else {
-            self.setup.update_message(None);
-        }
-        self.setup.publish(events);
     }
 
     fn lifecycle_fault(&self) -> Option<Fault> {
@@ -418,7 +333,6 @@ impl Owner {
     }
 
     fn quit(&mut self, events: &Emitter) {
-        self.setup.dismiss(events);
         self.observe_storage(events);
         self.closing = true;
         self.toggle_tail = None;
@@ -435,7 +349,6 @@ impl Owner {
     }
 
     fn toggle(&mut self, events: &Emitter) {
-        self.setup.dismiss(events);
         self.observe_storage(events);
         if self.closing {
             Requests::settled(
@@ -491,13 +404,6 @@ impl Owner {
         } else {
             None
         };
-        if self.setup.ready.as_ref().is_some_and(|ready| {
-            request.as_ref() != Some(ready)
-                || self.status.is_on != Some(true)
-                || self.status.state != State::On
-        }) {
-            self.setup.invalidate(events);
-        }
         events.emit::<Power::Corners::Guard::Authorize>(CornerAuthorization {
             revision: self.status.revision,
             request,
@@ -543,24 +449,10 @@ impl Owner {
                     && pending.request == loss.request
             }) {
                 pending.loss = Some(loss);
-                return;
             }
-            if self.setup.refresh.is_none() {
-                return;
-            }
+            return;
         }
-        self.corner_loss = Some(loss.clone());
-        if self.setup.view.visible {
-            if self.setup.refresh.is_none() || loss.installation_id.is_none() {
-                self.setup.invalidate(events);
-            } else {
-                self.setup.ready = None;
-            }
-            self.setup.view.guard_ready = false;
-            self.setup.view.message =
-                crate::accessibility::failure_message(&loss.fault, self.setup.view.macos_major);
-            self.setup.publish(events);
-        }
+        self.corner_loss = Some(loss);
         self.publish(events);
     }
 
@@ -1309,7 +1201,6 @@ impl NativePower for AdmittedNative {
             events.emit::<Power::Corners::Access::Queried>(Ui::CornerTrust {
                 trusted: false,
                 fault: Some(fault),
-                macos_major: None,
             });
         }
     }
@@ -1342,45 +1233,6 @@ impl NativePower for AdmittedNative {
         }
     }
 
-    fn check_accessibility(&self, check: Ui::SetupSession, events: Emitter) {
-        if self
-            .owner
-            .lock()
-            .expect("owner poisoned")
-            .setup
-            .current(check.session)
-        {
-            self.native.check_accessibility(check, events);
-        }
-    }
-
-    fn refresh_corners(&self, refresh: CornerRefresh, events: Emitter) {
-        let persistence_fault = events.persistence_error().cloned();
-        if persistence_fault.is_none()
-            && self
-                .owner
-                .lock()
-                .expect("owner poisoned")
-                .setup_admits(&refresh)
-        {
-            self.native.refresh_corners(refresh, events);
-        } else {
-            let fault = persistence_fault.unwrap_or_else(|| {
-                Fault::new(
-                    "corner_refresh_retired",
-                    "The setup or native acquisition has been retired.",
-                    true,
-                )
-            });
-            events.error::<Error::Native::Corners::Occurred>(fault.clone());
-            events.emit::<Power::Corners::Guard::Refreshed>(CornerRefreshed {
-                installation_id: None,
-                refresh,
-                ready: false,
-                fault: Some(fault),
-            });
-        }
-    }
     fn authorize_corners(&self, authorization: CornerAuthorization) {
         self.native.authorize_corners(authorization);
     }
@@ -1498,7 +1350,6 @@ pub(crate) fn build_owner(
         corner_installation: None,
         protection_fault: None,
         veto_loss: None,
-        setup: crate::accessibility::Setup::default(),
         corner_control: Ui::CornerControlPresentation::default(),
         corner_query: None,
         corner_configuration: None,
@@ -1507,6 +1358,7 @@ pub(crate) fn build_owner(
     if let Some(journal) = journal {
         builder.journal(journal);
     }
+    let prompt = native.clone();
     let native: Arc<dyn NativePower> = Arc::new(AdmittedNative {
         owner: owner.clone(),
         native,
@@ -1528,12 +1380,13 @@ pub(crate) fn build_owner(
             .query_corners(false, events);
         Ok(())
     })?;
+    builder.require::<Ui::Accessibility::Toggle::Begin>();
     let corners = owner.clone();
-    builder.on::<Ui::Accessibility::Control::Activated>(move |_, events| {
+    builder.on::<Ui::Accessibility::Toggle::Begin>(move |_, events| {
         corners
             .lock()
             .expect("owner poisoned")
-            .activate_corners(events);
+            .toggle_corners(events);
         Ok(())
     })?;
     let corners = owner.clone();
@@ -1552,75 +1405,18 @@ pub(crate) fn build_owner(
             .corners_configured(result, events);
         Ok(())
     })?;
-    let setup = owner.clone();
-    builder.on::<Ui::Accessibility::Setup::Activated>(move |_, events| {
-        let mut owner = setup.lock().expect("owner poisoned");
-        if owner.closing {
-            events.error::<Error::Native::Corners::Occurred>(Fault::new(
-                "accessibility_setup_closing",
-                "Setup is unavailable during shutdown.",
-                true,
-            ));
-        } else if owner.corner_control.trusted == Some(true) {
-            events.error::<Error::Native::Corners::Occurred>(Fault::new(
-                "accessibility_setup_already_trusted",
-                "Accessibility access is already enabled.",
-                true,
-            ));
+    builder.require::<Ui::Accessibility::Install::Begin>();
+    let corners = owner.clone();
+    builder.on::<Ui::Accessibility::Install::Begin>(move |_, events| {
+        let admission = corners
+            .lock()
+            .expect("owner poisoned")
+            .admit_corner_install();
+        if let Some(fault) = events.persistence_error().cloned().or(admission.err()) {
+            events.error::<Error::Native::Corners::Occurred>(fault);
         } else {
-            owner.setup.activate(events);
+            prompt.request_accessibility(events.clone());
         }
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Ui::Accessibility::Setup::Completed>(move |result, events| {
-        setup
-            .lock()
-            .expect("owner poisoned")
-            .setup
-            .completed(result, events);
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Ui::Accessibility::Setup::Check>(move |check, events| {
-        setup
-            .lock()
-            .expect("owner poisoned")
-            .setup
-            .check(check.session, events);
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Ui::Accessibility::Setup::Tick>(move |tick, events| {
-        setup
-            .lock()
-            .expect("owner poisoned")
-            .setup
-            .check(tick.session, events);
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Ui::Accessibility::Setup::Dismissed>(move |window, events| {
-        let mut owner = setup.lock().expect("owner poisoned");
-        if owner.setup.current(window.session) {
-            owner.setup.dismiss(events);
-        }
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Power::Corners::Access::Observed>(move |result, events| {
-        setup
-            .lock()
-            .expect("owner poisoned")
-            .setup_observed(result, events);
-        Ok(())
-    })?;
-    let setup = owner.clone();
-    builder.on::<Power::Corners::Guard::Refreshed>(move |result, events| {
-        setup
-            .lock()
-            .expect("owner poisoned")
-            .setup_refreshed(result, events);
         Ok(())
     })?;
     let corners = owner.clone();
@@ -1662,9 +1458,7 @@ pub(crate) fn build_owner(
     })?;
     let off = owner.clone();
     builder.on::<Power::Session::Protection::TurnOff>(move |_, events| {
-        let mut owner = off.lock().expect("owner poisoned");
-        owner.setup.dismiss(events);
-        owner.set(false, events)
+        off.lock().expect("owner poisoned").set(false, events)
     })?;
     let query = owner.clone();
     builder.on::<Power::Session::Protection::Query>(move |_, events| {

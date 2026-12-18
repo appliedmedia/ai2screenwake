@@ -3,11 +3,12 @@
 
 use ai2screenwake_client::{
     contract::{
-        Action, Apply, AssertionsObserved, ClockSample, ControlResult, CornerAuthorization,
-        CornerConfigured, CornerLoss, CornerPreference, CornerRefresh, CorrelationId, Emitter,
-        Empty, Error, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest, JournalAppend,
-        KvEnvelope, Log, LogSnapshot, ObservationSink, Outcome, Power, ReadableLog, Registry,
-        RegistryBuilder, Settlement, State, Status, Subscription, Ui, WeakEmitter,
+        self, Action, ActionJournal, Apply, AssertionsObserved, ClockSample, ControlResult,
+        CornerAuthorization, CornerConfigured, CornerLoss, CornerPreference, CorrelationId,
+        Emitter, Empty, Error, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest,
+        JournalAppend, JournalEntry, KvEnvelope, Log, LogSnapshot, ObservationSink, Outcome, Power,
+        ReadableLog, Registry, RegistryBuilder, Settlement, State, Status, Subscription, Ui,
+        WeakEmitter,
     },
     ffi::{NativeHost, NativeIntent, NativeObserver, observe_menu},
     ipc::{OwnerConnection, OwnerServer, for_current_user},
@@ -28,10 +29,14 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
+
+#[path = "../../src/action_log.rs"]
+#[allow(dead_code)]
+mod journal_codec;
 
 #[path = "../../src/ffi/shutdown.rs"]
 #[allow(dead_code)]
@@ -98,15 +103,10 @@ struct View(
     Condvar,
     Mutex<Option<std::path::PathBuf>>,
     Mutex<Option<bool>>,
-    AtomicUsize,
 );
 
 impl NativeObserver for View {
     fn observed(&self, text: HashMap<String, String>, flags: HashMap<String, bool>) {
-        if flags.get("cancel_setup") == Some(&true) {
-            self.4.fetch_add(1, Ordering::SeqCst);
-            return;
-        }
         if flags.get("terminate") == Some(&true) {
             if let Some(path) = self.2.lock().unwrap().as_ref() {
                 *self.3.lock().unwrap() = Some(path.exists());
@@ -235,10 +235,9 @@ struct Menu {
     queued_preview_ids: Vec<CorrelationId>,
     queued_preview_retirement: Option<String>,
     info_opened: Option<bool>,
-    setup_power: Arc<SetupPower>,
-    setup_on: bool,
-    setup_session: u64,
-    setup_checks_at_close: usize,
+    corner_power: Arc<ControlledCornerPower>,
+    corner_on: bool,
+    stale_corner_input: Option<NativeIntent>,
     configure_queue: Arc<Mutex<Option<(CornerPreference, Emitter)>>>,
 }
 
@@ -369,7 +368,7 @@ fn hover_tooltip(world: &mut Menu, protection: String, corners: String) {
         last(world).text["tooltip"],
         format!(
             "• No Sleep: {protection}\n\
-             • Prevent corner sleep: {corners}\n\
+             • Block Sleep Corners: {corners}\n\
              • Version: {version}\n\
              • Website: https://ai2sw.info"
         )
@@ -389,6 +388,7 @@ fn hover_log_label(world: &mut Menu, label: String) {
 #[then(expr = "the hover panel projects {string} and leaves Log available without a filename")]
 fn hover_rows_without_log_path(world: &mut Menu, corner: String) {
     let view = last(world);
+    assert_eq!(view.text["hover_corner_label"], "Block Sleep Corners:");
     assert_eq!(
         view.text.get("hover_corner_value").map(String::as_str),
         Some(corner.as_str())
@@ -452,7 +452,7 @@ fn optional_permission_without_notice(world: &mut Menu) {
     );
     assert_eq!(
         frame.text["tooltip"].lines().nth(1),
-        Some("• Prevent corner sleep: Not installed")
+        Some("• Block Sleep Corners: Not installed")
     );
     assert!(!frame.text["tooltip"].contains("Private permission diagnostic"));
 }
@@ -629,7 +629,7 @@ fn on_without_corner_installation(world: &mut Menu) {
     assert_eq!(frame.text["status"], "Mode: No Sleep");
     assert_eq!(
         frame.text["tooltip"].lines().nth(1),
-        Some("• Prevent corner sleep: Not installed")
+        Some("• Block Sleep Corners: Not installed")
     );
 }
 
@@ -676,22 +676,21 @@ fn build_and_info_projection(world: &mut Menu) {
     assert_eq!(world.control_count.load(Ordering::SeqCst), 0);
 }
 
-#[then("Accessibility setup is discoverable without a settings effect or ordinary warning")]
-fn setup_discoverable(world: &mut Menu) {
+#[then("the corner Install is discoverable without an extra window or ordinary warning")]
+fn corner_install_discoverable(world: &mut Menu) {
     let frame = last(world);
     assert_eq!(
         frame.text.get("corner_help").map(String::as_str),
-        Some("Prevent corner sleep: Install")
+        Some("Block Sleep Corners: Install")
     );
-    assert!(!frame.text.contains_key("setup_label"));
-    assert_ne!(frame.flags.get("open_setup"), Some(&true));
-    assert_ne!(frame.flags.get("setup_visible"), Some(&true));
+    assert_eq!(frame.text["hover_corner_value"], "Click to install");
+    assert!(frame.flags.keys().all(|key| !key.contains("setup")));
     assert!(!frame.text.contains_key("notice"));
     assert!(frame.text["error"].is_empty());
 }
 
 #[derive(Default)]
-struct SetupCorners {
+struct ControlledCorners {
     trusted: AtomicBool,
     prompts: AtomicUsize,
     starts: AtomicUsize,
@@ -699,7 +698,7 @@ struct SetupCorners {
     callback: Mutex<Option<CornerCallback>>,
 }
 
-impl CornerApi for SetupCorners {
+impl CornerApi for ControlledCorners {
     fn configuration(&self) -> Result<CornerConfiguration, Fault> {
         CornerConfiguration::from_preferences(
             [1, 5, 1, 13],
@@ -713,18 +712,20 @@ impl CornerApi for SetupCorners {
     }
 
     fn permission(&self, request: bool) -> PermissionOutcome {
+        if self.trusted.load(Ordering::SeqCst) {
+            return PermissionOutcome::Checked(Ok(()));
+        }
+        let denied = Err(Fault::new(
+            "corner_accessibility_required",
+            "Enable AI2ScreenWake in System Settings.",
+            true,
+        ));
         if request {
             self.prompts.fetch_add(1, Ordering::SeqCst);
-        }
-        PermissionOutcome::Checked(if self.trusted.load(Ordering::SeqCst) {
-            Ok(())
+            PermissionOutcome::Requested(denied)
         } else {
-            Err(Fault::new(
-                "corner_accessibility_required",
-                "Enable AI2ScreenWake in System Settings.",
-                true,
-            ))
-        })
+            PermissionOutcome::Checked(denied)
+        }
     }
 
     fn install(
@@ -734,12 +735,12 @@ impl CornerApi for SetupCorners {
     ) -> Result<Box<dyn CornerRegistration>, Fault> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         *self.callback.lock().unwrap() = Some(callback);
-        Ok(Box::new(SetupRegistration(self.stops.clone())))
+        Ok(Box::new(ControlledCornerRegistration(self.stops.clone())))
     }
 }
 
-struct SetupRegistration(Arc<AtomicUsize>);
-impl CornerRegistration for SetupRegistration {
+struct ControlledCornerRegistration(Arc<AtomicUsize>);
+impl CornerRegistration for ControlledCornerRegistration {
     fn validate_activation(&mut self) -> Result<(), Fault> {
         Ok(())
     }
@@ -752,28 +753,14 @@ impl CornerRegistration for SetupRegistration {
     }
 }
 
-struct SetupPower {
-    corners: Arc<SetupCorners>,
+#[derive(Default)]
+struct ControlledCornerPower {
+    corners: Arc<ControlledCorners>,
     acquired: AtomicUsize,
     released: AtomicUsize,
-    macos_major: AtomicU32,
 }
 
-impl Default for SetupPower {
-    fn default() -> Self {
-        Self {
-            corners: Arc::default(),
-            acquired: AtomicUsize::default(),
-            released: AtomicUsize::default(),
-            macos_major: AtomicU32::new(27),
-        }
-    }
-}
-
-impl PowerApi for SetupPower {
-    fn macos_major_version(&self) -> Result<u32, Fault> {
-        Ok(self.macos_major.load(Ordering::SeqCst))
-    }
+impl PowerApi for ControlledCornerPower {
     fn corners(&self) -> Option<Arc<dyn CornerApi>> {
         Some(self.corners.clone())
     }
@@ -795,25 +782,19 @@ impl PowerApi for SetupPower {
     }
 }
 
-#[given(expr = "a controlled Accessibility setup owner that is {word}")]
-fn setup_owner(world: &mut Menu, state: String) {
-    world.setup_on = state == "On";
-    let native = Arc::new(MacPower::with_api(world.setup_power.clone()));
+#[given(expr = "a controlled corner owner that is {word}")]
+fn corner_owner(world: &mut Menu, state: String) {
+    world.corner_on = state == "On";
+    let native = Arc::new(MacPower::with_api(world.corner_power.clone()));
     let bus = ai2screenwake_client::runtime::start(Some(native)).unwrap();
     bus.observe(world.queue_trace.clone());
     world.subscription = Some(observe_menu(&bus, Arc::new(Forward(world.view.clone()))));
-    if world.setup_on {
+    if world.corner_on {
         bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
     } else {
         bus.emit::<Power::Session::Protection::Query>(Empty {});
     }
-    assert!(
-        !last(world)
-            .flags
-            .get("open_setup")
-            .copied()
-            .unwrap_or(false)
-    );
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
     world.bus = Some(bus);
 }
 
@@ -826,9 +807,6 @@ impl NativePower for QueuedCornerConfiguration {
     fn query_accessibility(&self, events: Emitter) {
         self.native.query_accessibility(events);
     }
-    fn check_accessibility(&self, check: Ui::SetupSession, events: Emitter) {
-        self.native.check_accessibility(check, events);
-    }
     fn configure_corners(&self, preference: CornerPreference, events: Emitter) {
         assert!(
             self.queue
@@ -837,9 +815,6 @@ impl NativePower for QueuedCornerConfiguration {
                 .replace((preference, events))
                 .is_none()
         );
-    }
-    fn refresh_corners(&self, refresh: CornerRefresh, events: Emitter) {
-        self.native.refresh_corners(refresh, events);
     }
     fn authorize_corners(&self, authorization: CornerAuthorization) {
         self.native.authorize_corners(authorization);
@@ -860,18 +835,22 @@ impl NativePower for QueuedCornerConfiguration {
 
 #[given("a recorded corner installation with controlled Configure completions")]
 fn recorded_configure_owner(world: &mut Menu) {
-    world.setup_on = true;
+    world.corner_on = true;
+    let power = Arc::new(MacPower::with_api(world.corner_power.clone()));
     let native = Arc::new(QueuedCornerConfiguration {
-        native: Arc::new(MacPower::with_api(world.setup_power.clone())),
+        native: power.clone(),
         queue: world.configure_queue.clone(),
     });
     let bus = ai2screenwake_client::runtime::start(Some(native)).unwrap();
     bus.observe(world.queue_trace.clone());
     world.subscription = Some(observe_menu(&bus, Arc::new(Forward(world.view.clone()))));
     bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
+    corner_trust(world, "granted".into());
+    bus.emit::<Ui::Accessibility::Control::Query>(Empty {});
+    let (preference, events) = world.configure_queue.lock().unwrap().take().unwrap();
+    power.configure_corners(preference, events);
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 1);
     world.bus = Some(bus);
-    grant_setup(world);
-    assert!(last(world).flags["setup_guard_ready"]);
 }
 
 #[when("replacement B loses before its matching cached Configured success")]
@@ -888,7 +867,7 @@ fn configure_loss_before_success(world: &mut Menu) {
         .rev()
         .find_map(|entry| {
             entry
-                .payload::<Power::Corners::Guard::Refreshed>()
+                .payload::<Power::Corners::Guard::Configured>()
                 .unwrap()
                 .and_then(|result| result.installation_id)
         })
@@ -909,26 +888,28 @@ fn configure_loss_before_success(world: &mut Menu) {
     });
     bus.emit::<Power::Corners::Guard::Configured>(CornerConfigured {
         preference: preference.clone(),
-        installation_id: Some(installed),
+        installation_id: Some(installed.clone()),
         ready: true,
         fault: None,
     });
     events.emit::<Power::Corners::Guard::Configured>(CornerConfigured {
-        preference,
+        preference: preference.clone(),
         installation_id: Some(replacement),
         ready: true,
         fault: None,
     });
+    events.emit::<Power::Corners::Guard::Lost>(CornerLoss {
+        installation_id: Some(installed),
+        request: preference.authorization.request.unwrap(),
+        fault: Fault::new("test_obsolete_loss", "Old installation lost.", true),
+    });
 }
 
-#[then("B's loss remains and setup readiness stays false without basic assertion churn")]
+#[then("B's loss remains without basic assertion churn")]
 fn configure_loss_keeps_truth(world: &mut Menu) {
     let frame = last(world);
-    assert!(
-        !frame.flags["setup_guard_ready"],
-        "cached Configured success must not resurrect lost B"
-    );
-    assert!(!frame.text["setup_message"].contains("filter is active"));
+    assert_eq!(frame.text["status"], "Mode: No Sleep");
+    assert_eq!(frame.text["hover_corner_value"], "Installed, On");
     let entries = world.queue_trace.0.lock().unwrap();
     let current = entries
         .iter()
@@ -941,11 +922,11 @@ fn configure_loss_keeps_truth(world: &mut Menu) {
     );
     let lost = entries
         .iter()
-        .rposition(|entry| {
+        .position(|entry| {
             entry
                 .payload::<Power::Corners::Guard::Lost>()
                 .unwrap()
-                .is_some()
+                .is_some_and(|loss| loss.fault.fault_code == "test_configure_replacement_loss")
         })
         .unwrap();
     let configured = entries
@@ -968,8 +949,8 @@ fn configure_loss_keeps_truth(world: &mut Menu) {
         "a different Configure correlation must not publish healthy readiness while B's loss is pending"
     );
     drop(entries);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
     world
         .bus
         .as_ref()
@@ -977,59 +958,10 @@ fn configure_loss_keeps_truth(world: &mut Menu) {
         .emit::<Power::Session::Protection::TurnOff>(Empty {});
 }
 
-#[given(expr = "the native system major version is {int}")]
-fn setup_system_version(world: &mut Menu, major: u32) {
-    world.setup_power.macos_major.store(major, Ordering::SeqCst);
-}
-
-#[then(expr = "setup failure says {string}")]
-fn setup_short_failure(world: &mut Menu, expected: String) {
-    assert_eq!(last(world).text["setup_message"], expected);
-}
-
-#[when("a permission failure is observed on the native error stream")]
-fn native_permission_copy(world: &mut Menu) {
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Error::Native::Assertions::Occurred>(Fault::new(
-            "corner_accessibility_required",
-            "Enable device control.",
-            true,
-        ));
-}
-
-#[then(expr = "menu recovery says {string}")]
-fn versioned_menu_copy(world: &mut Menu, expected: String) {
-    assert_eq!(last(world).text["error"], expected);
-}
-
-#[when("the explicit setup effect completes without a grant")]
-fn normal_untrusted_setup(world: &mut Menu) {
-    open_setup(world, true);
-}
-
-#[then("normal setup has only the instruction and drag content with no status copy")]
-fn normal_setup_copy(world: &mut Menu) {
-    let frame = last(world);
-    assert!(frame.flags["setup_visible"]);
-    assert!(
-        frame.text["setup_message"].is_empty(),
-        "ordinary authorization absence is not a displayed fault"
-    );
-    assert!(
-        !frame
-            .text
-            .values()
-            .any(|text| text.to_lowercase().contains("dragging alone"))
-    );
-}
-
 #[given(expr = "controlled corner trust is {word}")]
 fn corner_trust(world: &mut Menu, trust: String) {
     world
-        .setup_power
+        .corner_power
         .corners
         .trusted
         .store(trust == "granted", Ordering::SeqCst);
@@ -1052,14 +984,12 @@ fn inspect_corner_trust(world: &mut Menu) {
     bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
 }
 
-#[then(
-    "both hover refreshes read trust without opening setup and only the grant configures the guard"
-)]
+#[then("both hover refreshes read trust without prompting and only the grant configures the guard")]
 fn hover_trust_without_reconfiguration(world: &mut Menu) {
     let frame = last(world);
     assert_eq!(frame.text["hover_corner_value"], "Installed, On");
-    assert!(!frame.flags["setup_visible"] && !frame.flags["open_setup"]);
-    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
     let entries = world.queue_trace.0.lock().unwrap();
     assert_eq!(
         entries
@@ -1203,7 +1133,7 @@ fn queued_hover_install_after_grant(world: &mut Menu) {
         .bus
         .as_ref()
         .unwrap()
-        .prepare::<Ui::Accessibility::Setup::Activated>(Empty {})
+        .prepare::<Ui::Accessibility::Install::Begin>(Empty {})
         .unwrap();
     corner_trust(world, "granted".into());
     let bus = world.bus.as_ref().unwrap();
@@ -1212,7 +1142,7 @@ fn queued_hover_install_after_grant(world: &mut Menu) {
     bus.emit_prepared(queued);
 }
 
-#[then("the stale Install is logged without opening setup or changing the preference")]
+#[then("the stale Install is logged without a prompt or a preference change")]
 fn stale_hover_install_is_rejected(world: &mut Menu) {
     let entries = world.queue_trace.0.lock().unwrap();
     let grant = entries
@@ -1228,7 +1158,7 @@ fn stale_hover_install_is_rejected(world: &mut Menu) {
         .iter()
         .position(|entry| {
             entry
-                .payload::<Ui::Accessibility::Setup::Activated>()
+                .payload::<Ui::Accessibility::Install::Begin>()
                 .unwrap()
                 .is_some()
         })
@@ -1238,11 +1168,10 @@ fn stale_hover_install_is_rejected(world: &mut Menu) {
         "the owner must already have observed the grant"
     );
     let frames = world.view.0.lock().unwrap();
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
     assert!(
-        frames.iter().all(|frame| {
-            !frame.flags["open_setup"] && !frame.flags["setup_visible"] && frame.flags["corner_on"]
-        }),
-        "the queued Install must not open settings or toggle the corner preference"
+        frames.iter().all(|frame| frame.flags["corner_on"]),
+        "the queued Install must not toggle the corner preference"
     );
     let correlation = entries[install].correlation().unwrap();
     assert!(entries[install + 1..].iter().any(|entry| {
@@ -1250,8 +1179,128 @@ fn stale_hover_install_is_rejected(world: &mut Menu) {
             && entry
                 .payload::<Error::Native::Corners::Occurred>()
                 .unwrap()
-                .is_some_and(|fault| fault.fault_code == "accessibility_setup_already_trusted")
+                .is_some_and(|fault| fault.fault_code == "accessibility_already_trusted")
     }));
+}
+
+#[given("the typed native host uses a controlled corner owner")]
+fn controlled_corner_host(world: &mut Menu) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target");
+    start_host_in(world, &root, world.corner_power.clone());
+}
+
+#[when(expr = "a rendered {word} reaches the typed host after trust changes")]
+fn delayed_typed_corner_intent(world: &mut Menu, intent: String) {
+    let (initial_trust, input) = match intent.as_str() {
+        "Install" => (false, NativeIntent::InstallCorners),
+        "Toggle" => (true, NativeIntent::ToggleCorners),
+        _ => panic!("unknown rendered corner intent"),
+    };
+    refresh_corner_host(world, initial_trust);
+    assert_eq!(
+        last(world).text["corner_help"],
+        if initial_trust {
+            "Block Sleep Corners: On"
+        } else {
+            "Block Sleep Corners: Install"
+        }
+    );
+    refresh_corner_host(world, !initial_trust);
+    world.host.as_ref().unwrap().emit(input);
+    world.stale_corner_input = Some(input);
+    refresh_corner_host(world, !initial_trust);
+}
+
+fn refresh_corner_host(world: &Menu, trusted: bool) {
+    world
+        .corner_power
+        .corners
+        .trusted
+        .store(trusted, Ordering::SeqCst);
+    let before = world.view.0.lock().unwrap().len();
+    world
+        .host
+        .as_ref()
+        .unwrap()
+        .emit(NativeIntent::InspectCorners);
+    wait_view(&world.view, |frames| {
+        frames[before..]
+            .iter()
+            .any(|frame| frame.flags.get("corner_installed") == Some(&trusted))
+    });
+}
+
+#[then("the delayed corner input neither prompts nor changes the preference")]
+fn delayed_typed_corner_input_is_rejected(world: &mut Menu) {
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    let frames = world.view.0.lock().unwrap();
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.flags.get("corner_on") == Some(&true)),
+        "a stale Install must not toggle the preference"
+    );
+    assert_eq!(frames.last().unwrap().text["status"], "Mode: Can Sleep");
+    drop(frames);
+
+    // Terminal delivery follows owner disposal, so the journal is no longer being appended.
+    world.host.as_ref().unwrap().emit(NativeIntent::Quit);
+    wait_view(&world.view, |frames| {
+        frames
+            .iter()
+            .any(|frame| frame.flags.get("terminate") == Some(&true))
+    });
+    let endpoint = world.endpoint.as_ref().unwrap();
+    assert!(
+        !endpoint.exists(),
+        "the fixture owner must finish before reading its journal"
+    );
+    let location = for_current_user(endpoint.parent().unwrap().into());
+    let history = journal_codec::FileJournal::open_with_readable_log(
+        &location.directory,
+        location.uid,
+        Ok(location.directory.join("unused-test.log")),
+    )
+    .unwrap()
+    .history()
+    .unwrap();
+    match world.stale_corner_input.unwrap() {
+        NativeIntent::InstallCorners => {
+            assert_corner_rejection::<Ui::Accessibility::Install::Begin>(
+                &history.entries,
+                "accessibility_already_trusted",
+            )
+        }
+        NativeIntent::ToggleCorners => assert_corner_rejection::<Ui::Accessibility::Toggle::Begin>(
+            &history.entries,
+            "accessibility_not_trusted",
+        ),
+        _ => unreachable!("the fixture sends only the rendered corner input"),
+    }
+}
+
+fn assert_corner_rejection<A: Action<Payload = Empty>>(entries: &[JournalEntry], code: &str) {
+    let begin = entries
+        .iter()
+        .find(|entry| entry.envelope.payload::<A>().unwrap().is_some())
+        .unwrap_or_else(|| panic!("missing typed Begin for {code}"));
+    let correlation = begin.envelope.correlation().unwrap();
+    let packet = serde_json::to_value(&begin.envelope).unwrap();
+    assert!(
+        entries.iter().any(|entry| {
+            entry.sequence > begin.sequence
+                && entry.envelope.correlation().unwrap() == correlation
+                && entry
+                    .envelope
+                    .payload::<Error::Native::Corners::Occurred>()
+                    .unwrap()
+                    .is_some_and(|fault| {
+                        fault.fault_code == code
+                            && fault.failed_genus.as_deref() == packet["_genus"].as_str()
+                    })
+        }),
+        "missing {code} rejection attributed to the typed Begin"
+    );
 }
 
 #[when("a new hover Install arrives after trust is revoked")]
@@ -1259,25 +1308,24 @@ fn hover_install_after_revocation(world: &mut Menu) {
     corner_trust(world, "denied".into());
     let bus = world.bus.as_ref().unwrap();
     bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
-    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
+    install_from_hover(world);
 }
 
-#[then("exactly one native setup effect opens for the eligible retry")]
-fn eligible_hover_install_opens(world: &mut Menu) {
+#[then("the eligible retry requests permission exactly once without opening an app window")]
+fn eligible_hover_install_prompts(world: &mut Menu) {
+    one_correlated_prompt(world);
     let frames = world.view.0.lock().unwrap();
-    assert_eq!(
-        frames
-            .iter()
-            .filter(|frame| frame.flags["open_setup"])
-            .count(),
-        1,
-        "the rejected request must not hold the next setup delivery"
-    );
-    assert!(frames.last().unwrap().flags["setup_visible"]);
+    assert!(frames.iter().all(|frame| {
+        frame.flags.get("open_setup") != Some(&true)
+            && frame.flags.get("setup_visible") != Some(&true)
+    }));
+    let frame = frames.last().unwrap();
+    assert_eq!(frame.text["hover_corner_value"], "Click to install");
+    assert!(!frame.flags["corner_installed"]);
 }
 
-#[when("the hover panel refreshes denied corner trust")]
-fn inspect_denied_corner_trust(world: &mut Menu) {
+#[when("the hover panel refreshes corner trust")]
+fn inspect_corner_control(world: &mut Menu) {
     world
         .bus
         .as_ref()
@@ -1323,19 +1371,27 @@ fn ordinary_denied_menu_configures(world: &mut Menu) {
     assert_eq!(corner_configure_count(world), 1);
 }
 
-#[then(expr = "the corner icon offers {word} without Settings effects or basic assertion work")]
+#[then(expr = "the corner icon offers {word} without prompts or basic assertion work")]
 fn corner_control_state(world: &mut Menu, state: String) {
     let frame = last(world);
     assert_eq!(
         frame.text["corner_help"],
-        format!("Prevent corner sleep: {state}")
+        format!("Block Sleep Corners: {state}")
     );
     assert_eq!(frame.flags["corner_installed"], state != "Install");
-    assert!(!frame.flags["setup_visible"] && !frame.flags["open_setup"]);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        frame.text["corner_intent"],
+        if state == "Install" {
+            "install"
+        } else {
+            "toggle"
+        }
+    );
+    assert!(frame.flags["corner_enabled"]);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 0);
     assert!(world.queue_trace.0.lock().unwrap().iter().any(|entry| {
         entry
             .payload::<Power::Corners::Access::Queried>()
@@ -1347,36 +1403,36 @@ fn corner_control_state(world: &mut Menu, state: String) {
 #[when("the trusted corner preference cycles Off then On")]
 fn corner_cycle(world: &mut Menu) {
     let bus = world.bus.as_ref().unwrap();
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: On");
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: Off");
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: On");
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: Off");
     assert!(!last(world).flags["corner_on"]);
     assert_eq!(
-        world.setup_power.corners.stops.load(Ordering::SeqCst),
-        usize::from(world.setup_on)
+        world.corner_power.corners.stops.load(Ordering::SeqCst),
+        usize::from(world.corner_on)
     );
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: On");
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: On");
     assert!(last(world).flags["corner_on"]);
 }
 
 #[then("the optional filter stops and restarts without basic assertion churn")]
 fn corner_cycle_on(world: &mut Menu) {
     assert_eq!(last(world).text["status"], "Mode: No Sleep");
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.corners.stops.load(Ordering::SeqCst), 1);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.corners.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
 }
 
 #[then("no optional filter or basic assertion is acquired")]
 fn corner_cycle_off(world: &mut Menu) {
     assert_eq!(last(world).text["status"], "Mode: Can Sleep");
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.corners.stops.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
 }
 
 #[when("corner prevention is disabled before basic protection turns On")]
@@ -1395,97 +1451,175 @@ fn disable_corner_control(world: &mut Menu) {
         .bus
         .as_ref()
         .unwrap()
-        .emit::<Ui::Accessibility::Control::Activated>(Empty {});
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: Off");
+        .emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: Off");
 }
 
 #[when("the owner is recreated while trust stays granted")]
 fn recreate_corner_owner(world: &mut Menu) {
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 0);
-    setup_owner(world, "Off".into());
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 0);
+    corner_owner(world, "Off".into());
 }
 
 #[then("basic On remains confirmed with no optional filter installation")]
 fn corner_disabled_admission(world: &mut Menu) {
     assert_eq!(last(world).text["status"], "Mode: No Sleep");
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: Off");
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: Off");
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
 }
 
 #[when("two corner toggles are queued before native configuration")]
 fn queued_corner_preferences(world: &mut Menu) {
     let bus = world.bus.as_ref().unwrap();
     let once = AtomicBool::new(false);
-    bus.observe_action::<Ui::Accessibility::Control::Activated>(move |_, events| {
+    bus.observe_action::<Ui::Accessibility::Toggle::Begin>(move |_, events| {
         if !once.swap(true, Ordering::SeqCst) {
-            events.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+            events.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
         }
     });
-    bus.emit::<Ui::Accessibility::Control::Activated>(Empty {});
+    bus.emit::<Ui::Accessibility::Toggle::Begin>(Empty {});
 }
 
 #[then("only the newest On preference runs without filter or assertion churn")]
 fn newest_corner_preference(world: &mut Menu) {
-    assert_eq!(last(world).text["corner_help"], "Prevent corner sleep: On");
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 1);
-    assert_eq!(world.setup_power.corners.stops.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(last(world).text["corner_help"], "Block Sleep Corners: On");
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(world.corner_power.corners.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
 }
 
+#[then("one native prompt does not grant trust or change basic protection")]
+fn corner_install_effect(world: &mut Menu) {
+    one_correlated_prompt(world);
+    let frames = world.view.0.lock().unwrap();
+    assert!(frames.iter().all(|frame| {
+        frame.flags.get("open_setup") != Some(&true)
+            && frame.flags.get("setup_visible") != Some(&true)
+    }));
+    let frame = frames.last().unwrap();
+    assert!(!frame.flags["corner_installed"]);
+    assert_eq!(frame.text["hover_corner_value"], "Click to install");
+    assert_eq!(
+        frame.text["status"],
+        if world.corner_on {
+            "Mode: No Sleep"
+        } else {
+            "Mode: Can Sleep"
+        }
+    );
+    assert_eq!(
+        world.corner_power.acquired.load(Ordering::SeqCst),
+        if world.corner_on { 2 } else { 0 }
+    );
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 0);
+    assert_eq!(world.corner_power.corners.starts.load(Ordering::SeqCst), 0);
+}
+
+#[when("actual corner trust is granted")]
+fn grant_corner_trust(world: &mut Menu) {
+    corner_trust(world, "granted".into());
+}
+
+#[when("the hover Install link is activated")]
 #[when("the Install corner icon is activated")]
-fn install_corner_control(world: &mut Menu) {
+fn install_from_hover(world: &mut Menu) {
     world
         .bus
         .as_ref()
         .unwrap()
-        .emit::<Ui::Accessibility::Control::Activated>(Empty {});
+        .emit::<Ui::Accessibility::Install::Begin>(Empty {});
 }
 
-#[then("one explicit setup effect is requested without granting trust or enabling protection")]
-fn corner_install_effect(world: &mut Menu) {
-    let frames = world.view.0.lock().unwrap();
+#[then("the link does not prompt, grant trust, or toggle the preference")]
+fn already_trusted_does_not_prompt(world: &mut Menu) {
+    let frame = last(world);
+    assert!(!frame.flags["corner_installed"] && frame.flags["corner_on"]);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    let entries = world.queue_trace.0.lock().unwrap();
+    let install = entries
+        .iter()
+        .find(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Install::Begin>()
+                .unwrap()
+                .is_some()
+        })
+        .unwrap()
+        .correlation()
+        .unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.correlation().unwrap() == install
+            && entry
+                .payload::<Error::Native::Corners::Occurred>()
+                .unwrap()
+                .is_some_and(|fault| fault.fault_code == "accessibility_already_trusted")
+    }));
+}
+
+fn one_correlated_prompt(world: &Menu) {
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 1);
+    let entries = world.queue_trace.0.lock().unwrap();
+    let outcomes: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry
+                .payload::<Ui::Accessibility::Install::End>()
+                .unwrap()
+                .is_some()
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 1);
+    let (end, outcome) = outcomes[0];
+    assert!(entries[..end].iter().any(|entry| {
+        entry.correlation().unwrap() == outcome.correlation().unwrap()
+            && entry
+                .payload::<Ui::Accessibility::Install::Begin>()
+                .unwrap()
+                .is_some()
+    }));
+}
+
+#[then("hover shows Installed, On without requesting permission again")]
+fn hover_after_prompt(world: &mut Menu) {
+    let frame = last(world);
+    assert_eq!(frame.text["hover_corner_value"], "Installed, On");
+    assert!(frame.flags["corner_installed"]);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 1);
     assert_eq!(
-        frames
-            .iter()
-            .filter(|frame| frame.flags["open_setup"])
-            .count(),
-        1
+        world.corner_power.corners.starts.load(Ordering::SeqCst),
+        usize::from(world.corner_on)
     );
-    let frame = frames.last().unwrap();
-    assert!(frame.flags["setup_visible"]);
-    assert!(!frame.flags["corner_installed"]);
-    assert_eq!(frame.text["status"], "Mode: Can Sleep");
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 0);
-    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
 }
 
-#[given(expr = "a controlled Accessibility setup owner with a {word}-failing journal")]
-fn failed_recheck_journal(world: &mut Menu, action: String) {
-    assert!(matches!(action.as_str(), "Recheck" | "Configure"));
-    struct Journal(bool);
+#[given(expr = "a controlled corner owner with a rejected {word} append")]
+fn failed_corner_journal(world: &mut Menu, action: String) {
+    struct Journal {
+        reject_install: bool,
+    }
     impl ai2screenwake_client::contract::ActionJournal for Journal {
         fn history(&self) -> Result<ai2screenwake_client::contract::JournalHistory, Fault> {
             Ok(Default::default())
         }
         fn append(&self, _: u64, envelope: &KvEnvelope) -> Result<JournalAppend, Fault> {
-            let fails = if self.0 {
+            let failed = if self.reject_install {
                 envelope
-                    .payload::<Power::Corners::Guard::Configure>()?
+                    .payload::<Ui::Accessibility::Install::Begin>()?
                     .is_some()
             } else {
                 envelope
-                    .payload::<Power::Corners::Guard::Recheck>()?
+                    .payload::<Power::Corners::Guard::Configure>()?
                     .is_some()
             };
-            if fails {
+            if failed {
                 Err(Fault::new(
-                    if self.0 {
-                        "test_configure_append"
+                    if self.reject_install {
+                        "test_install_append"
                     } else {
-                        "test_recheck_append"
+                        "test_configure_append"
                     },
                     "Controlled corner append failed.",
                     false,
@@ -1495,28 +1629,34 @@ fn failed_recheck_journal(world: &mut Menu, action: String) {
             }
         }
     }
-    world.setup_on = true;
-    let native = Arc::new(MacPower::with_api(world.setup_power.clone()));
+    let reject_install = match action.as_str() {
+        "Install" => true,
+        "Configure" => false,
+        _ => panic!("unknown corner journal fault"),
+    };
+    world.corner_on = !reject_install;
+    let native = Arc::new(MacPower::with_api(world.corner_power.clone()));
     let bus = ai2screenwake_client::runtime::start_with_journal(
         Some(native),
         ai2screenwake_client::runtime::RuntimeOptions::default(),
-        Some(Arc::new(Journal(action == "Configure"))),
+        Some(Arc::new(Journal { reject_install })),
     )
     .unwrap();
     bus.observe(world.queue_trace.clone());
     world.subscription = Some(observe_menu(&bus, Arc::new(Forward(world.view.clone()))));
-    bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
-    wait_view(&world.view, |frames| {
-        frames
-            .last()
-            .is_some_and(|frame| frame.text["status"] == "Mode: No Sleep")
-    });
+    if world.corner_on {
+        bus.emit::<Power::Session::Protection::TurnOn>(Empty {});
+        wait_view(&world.view, |frames| {
+            frames
+                .last()
+                .is_some_and(|frame| frame.text["status"] == "Mode: No Sleep")
+        });
+    }
     world.bus = Some(bus);
 }
 
-#[then("failed Recheck persistence prevents filter activation without skipping basic cleanup")]
 #[then("failed Configure persistence prevents filter activation without skipping basic cleanup")]
-fn failed_recheck_no_filter(world: &mut Menu) {
+fn failed_configure_no_filter(world: &mut Menu) {
     let entries = world.queue_trace.0.lock().unwrap();
     let (entries, _) = world
         .queue_trace
@@ -1538,580 +1678,56 @@ fn failed_recheck_no_filter(world: &mut Menu) {
     }));
     drop(entries);
     assert_eq!(
-        world.setup_power.corners.starts.load(Ordering::SeqCst),
+        world.corner_power.corners.starts.load(Ordering::SeqCst),
         0,
-        "a native filter must not activate when its own logged Recheck append failed"
+        "a native filter must not activate when its own logged Configure append failed"
     );
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.acquired.load(Ordering::SeqCst), 2);
     let _ = owner_control::<Power::Session::Protection::TurnOff>(world);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 2);
+    assert_eq!(world.corner_power.released.load(Ordering::SeqCst), 2);
 }
 
-#[when("the old filter loses after recheck admission before replacement readiness")]
-fn old_filter_replacement(world: &mut Menu) {
-    let bus = world.bus.as_ref().unwrap();
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(false, Ordering::SeqCst);
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(true, Ordering::SeqCst);
-    let old = world
-        .setup_power
-        .corners
-        .callback
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .clone();
-    bus.observe_action::<Power::Corners::Guard::Recheck>(move |_, _| {
-        old.lost(Fault::new(
-            "test_old_filter_loss",
-            "Old installation lost.",
-            true,
-        ));
-    });
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-}
-
-#[then("replacement readiness survives the old loss and current loss still clears it")]
-fn replacement_keeps_truth(world: &mut Menu) {
-    assert!(
-        last(world).flags["setup_guard_ready"],
-        "obsolete installation loss must not discard the new Refreshed result"
-    );
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    let entries = world.queue_trace.0.lock().unwrap();
-    let recheck = entries
-        .iter()
-        .rposition(|entry| {
-            entry
-                .payload::<Power::Corners::Guard::Recheck>()
-                .unwrap()
-                .is_some()
-        })
-        .unwrap();
-    let (lost, old) = entries
-        .iter()
-        .enumerate()
-        .skip(recheck)
-        .find_map(|(index, entry)| {
-            entry
-                .payload::<Power::Corners::Guard::Lost>()
-                .unwrap()
-                .map(|lost| (index, lost))
-        })
-        .unwrap();
-    let (refreshed, new) = entries
-        .iter()
-        .enumerate()
-        .skip(lost)
-        .find_map(|(index, entry)| {
-            entry
-                .payload::<Power::Corners::Guard::Refreshed>()
-                .unwrap()
-                .map(|new| (index, new))
-        })
-        .unwrap();
-    assert!(recheck < lost && lost < refreshed);
-    assert_eq!(
-        new.refresh.authorization.request.as_ref(),
-        Some(&old.request)
-    );
-    assert!(old.installation_id.is_some() && new.installation_id.is_some());
-    assert_ne!(old.installation_id, new.installation_id);
-    drop(entries);
-    let callback = world
-        .setup_power
-        .corners
-        .callback
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .clone();
-    callback.lost(Fault::new(
-        "test_current_filter_loss",
-        "Current installation lost.",
-        true,
-    ));
-    wait_view(&world.view, |frames| {
-        frames.last().is_some_and(|frame| {
-            !frame.flags["setup_guard_ready"]
-                && frame.text["setup_message"] == "Corner protection stopped. Try again."
-        })
-    });
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Power::Session::Protection::TurnOff>(Empty {});
-}
-
-fn open_setup(world: &mut Menu, opened: bool) {
-    let bus = world.bus.as_ref().unwrap();
-    let before = world.view.0.lock().unwrap().len();
-    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
-    wait_view(&world.view, |frames| {
-        frames[before..]
-            .iter()
-            .any(|frame| frame.flags.get("open_setup") == Some(&true))
-    });
-    let frames = world.view.0.lock().unwrap();
-    let effect = frames[before..]
-        .iter()
-        .find(|frame| frame.flags.get("open_setup") == Some(&true))
-        .expect("explicit setup must request its own native window and settings effect");
-    world.setup_session = effect.text["setup_session"].parse().unwrap();
-    assert_eq!(
-        effect.text["setup_url"],
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    );
-    drop(frames);
-    bus.emit::<Ui::Accessibility::Setup::Completed>(Ui::SetupCompletion {
-        session: world.setup_session,
-        opened,
-    });
-    wait_view(&world.view, |frames| {
-        frames.last().is_some_and(|frame| {
-            frame.flags.get("setup_visible") == Some(&true)
-                && frame.flags.get("setup_checked") == Some(&true)
-        })
-    });
-}
-
-#[when("the explicit setup effect completes and actual trust becomes enabled")]
-fn grant_setup(world: &mut Menu) {
-    open_setup(world, true);
-    assert_eq!(last(world).flags.get("setup_trusted"), Some(&false));
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(true, Ordering::SeqCst);
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-            session: world.setup_session,
-        });
-}
-
-#[then("setup renders the concise corner instruction without an explanation or lid claim")]
-fn installer_copy(world: &mut Menu) {
-    let frame = last(world);
-    assert!(frame.flags["setup_visible"]);
-    assert_eq!(frame.text["setup_title"], "Stop sleep corners");
-    assert_eq!(
-        frame.text["setup_instruction"],
-        "To stop sleep corners, enable device control by dragging the icon to the panel above"
-    );
-    assert!(!frame.text.contains_key("setup_explanation"));
-    assert!(!frame.text.contains_key("setup_label"));
-    assert!(frame.text["setup_message"].is_empty());
-    assert!(!frame.text["setup_instruction"].contains("lid"));
-}
-
-#[when("the setup acquisition loses lifecycle availability while trust stays enabled")]
-fn setup_lifecycle_loss(world: &mut Menu) {
-    assert!(last(world).flags["setup_guard_ready"]);
-    let bus = world.bus.as_ref().unwrap();
-    bus.emit::<Power::Activity::System::Availability>(
-        ai2screenwake_client::contract::LifecycleAvailability {
-            revision: 100,
-            available: false,
-        },
-    );
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-    bus.emit::<Power::Corners::Access::Observed>(Ui::AccessibilityObservation {
-        session: world.setup_session,
-        trusted: true,
-        fault: None,
-        macos_major: Some(27),
-    });
-}
-
-#[then("setup readiness stays false without assertion churn or restoring stale authority")]
-fn setup_lost_truth(world: &mut Menu) {
-    let frame = last(world);
-    assert!(frame.flags["setup_trusted"]);
-    assert!(
-        !frame.flags["setup_guard_ready"],
-        "native admission loss must retire cached setup readiness"
-    );
-    assert!(!frame.text["setup_message"].contains("filter is active"));
-    assert_eq!(world.setup_power.acquired.load(Ordering::SeqCst), 2);
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Power::Session::Protection::TurnOff>(Empty {});
-}
-
-fn setup_check_count(world: &Menu) -> usize {
-    world
-        .queue_trace
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|entry| {
-            entry
-                .payload::<Power::Corners::Access::Check>()
-                .unwrap()
-                .is_some()
-        })
-        .count()
-}
-
-#[when("setup completions arrive out of order while native input is saturated")]
-fn setup_overflow_sessions(world: &mut Menu) {
-    let (send, _receive) = std::sync::mpsc::sync_channel(1);
-    send.try_send(NativeIntent::Toggle).unwrap();
-    let signals = shutdown::Signals::default();
-    let bus = RegistryBuilder::default().build().unwrap();
-    bus.observe(world.queue_trace.clone());
-    for (session, opened) in [(1, true), (3, false), (2, true), (3, true)] {
-        assert!(
-            shutdown::enqueue(
-                &send,
-                &signals,
-                NativeIntent::SetupOpened { session, opened }
-            )
-            .is_ok()
-        );
-    }
-    shutdown::drain_inputs(&signals, &bus);
-    shutdown::drain_inputs(&signals, &bus);
-}
-
-#[then("the newest session completes once with its original outcome")]
-fn setup_overflow_latest(world: &mut Menu) {
-    let entries = world.queue_trace.0.lock().unwrap();
-    let completions = entries
-        .iter()
-        .filter_map(|entry| {
-            entry
-                .payload::<Ui::Accessibility::Setup::Completed>()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0].session, 3);
-    assert!(!completions[0].opened);
-}
-
-#[when(expr = "owner-scheduled permission checks are observed before {word}")]
-fn scheduled_setup_checks(world: &mut Menu, control: String) {
-    let previous = setup_check_count(world);
-    let entries = world.queue_trace.0.lock().unwrap();
-    let (entries, _) = world
-        .queue_trace
-        .1
-        .wait_timeout_while(entries, Duration::from_millis(1400), |entries| {
-            entries
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .payload::<Power::Corners::Access::Check>()
-                        .unwrap()
-                        .is_some()
-                })
-                .count()
-                <= previous
-        })
-        .unwrap();
-    assert!(
-        entries
-            .iter()
-            .filter(|entry| entry
-                .payload::<Power::Corners::Access::Check>()
-                .unwrap()
-                .is_some())
-            .count()
-            > previous,
-        "the Rust owner must dispatch a scheduled permission check without a UI timer"
-    );
-    drop(entries);
-    let bus = world.bus.as_ref().unwrap();
-    match control.as_str() {
-        "close" => bus.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession {
-            session: world.setup_session,
-        }),
-        "Off" => bus.emit::<Power::Session::Protection::TurnOff>(Empty {}),
-        "Quit" => bus.emit::<Power::Session::Protection::Quit>(Empty {}),
-        _ => panic!("unknown retirement"),
-    }
-    let entries = world.queue_trace.0.lock().unwrap();
-    let marker = |entries: &Vec<KvEnvelope>| {
-        entries.iter().position(|entry| {
-            entry
-                .payload::<Ui::Accessibility::Setup::Changed>()
-                .unwrap()
-                .is_some_and(|state| state.session == world.setup_session && !state.visible)
-        })
+#[then("the Install append failure is attributed without a prompt or a completion")]
+fn failed_install_does_not_prompt(world: &mut Menu) {
+    let install_failure = |entry: &KvEnvelope| {
+        entry
+            .payload::<Error::Native::Corners::Occurred>()
+            .unwrap()
+            .filter(|fault| fault.fault_code == "test_install_append")
     };
+    let entries = world.queue_trace.0.lock().unwrap();
     let (entries, _) = world
         .queue_trace
         .1
         .wait_timeout_while(entries, Duration::from_secs(2), |entries| {
-            marker(entries).is_none()
+            !entries.iter().any(|entry| install_failure(entry).is_some())
         })
         .unwrap();
-    world.setup_checks_at_close =
-        marker(&entries).expect("the current session's retirement must actually be observed");
-}
-
-#[then("no later native permission check occurs after setup retirement")]
-fn scheduled_setup_stops(world: &mut Menu) {
-    let entries = world.queue_trace.0.lock().unwrap();
-    let (entries, _) = world
-        .queue_trace
-        .1
-        .wait_timeout_while(entries, Duration::from_millis(1100), |entries| {
-            !entries
-                .iter()
-                .skip(world.setup_checks_at_close + 1)
-                .any(|entry| {
-                    entry
-                        .payload::<Power::Corners::Access::Check>()
-                        .unwrap()
-                        .is_some_and(|check| check.session == world.setup_session)
-                })
-        })
-        .unwrap();
-    assert!(
-        !entries
-            .iter()
-            .skip(world.setup_checks_at_close + 1)
-            .any(|entry| entry
-                .payload::<Power::Corners::Access::Check>()
+    let begin = entries
+        .iter()
+        .find(|entry| {
+            entry
+                .payload::<Ui::Accessibility::Install::Begin>()
                 .unwrap()
-                .is_some_and(|check| check.session == world.setup_session)),
-        "no native check for this session may occur after its hidden retirement marker"
-    );
-    drop(entries);
-    assert!(!last(world).flags["setup_visible"]);
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Power::Session::Protection::TurnOff>(Empty {});
-}
-
-#[then(
-    "only the current setup reports trust and optional readiness without changing ordinary protection"
-)]
-fn granted_setup(world: &mut Menu) {
-    let frame = last(world);
-    assert!(frame.flags["setup_trusted"]);
-    assert_eq!(frame.flags["setup_guard_ready"], world.setup_on);
-    assert_eq!(
-        frame.text["status"],
-        if world.setup_on {
-            "Mode: No Sleep"
-        } else {
-            "Mode: Can Sleep"
-        }
-    );
-    assert!(frame.text["error"].is_empty());
-    assert_eq!(world.setup_power.corners.prompts.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        world.setup_power.acquired.load(Ordering::SeqCst),
-        if world.setup_on { 2 } else { 0 }
-    );
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        world.setup_power.corners.starts.load(Ordering::SeqCst),
-        usize::from(world.setup_on)
-    );
-    if world.setup_on {
-        assert!(
-            world
-                .setup_power
-                .corners
-                .callback
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .filter(Point { x: 99.0, y: 0.0 })
                 .is_some()
-        );
-    }
-    let bus = world.bus.as_ref().unwrap();
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-    assert_eq!(
-        world.setup_power.corners.starts.load(Ordering::SeqCst),
-        usize::from(world.setup_on)
-    );
-    bus.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(false, Ordering::SeqCst);
-    bus.emit::<Ui::Accessibility::Control::Inspect>(Empty {});
-    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
-    let reopened = last(world).text["setup_session"].parse::<u64>().unwrap();
-    assert!(reopened > world.setup_session);
-    bus.emit::<Ui::Accessibility::Setup::Completed>(Ui::SetupCompletion {
-        session: world.setup_session,
-        opened: true,
-    });
-    bus.emit::<Power::Session::Protection::TurnOff>(Empty {});
-}
-
-#[when("the explicit Accessibility settings effect is refused")]
-fn refuse_setup(world: &mut Menu) {
-    open_setup(world, false);
-}
-
-#[when("explicit Off is queued before the setup effect is delivered")]
-fn queued_setup_off(world: &mut Menu) {
-    let bus = world.bus.as_ref().unwrap();
-    bus.observe_action::<Ui::Accessibility::Setup::Activated>(|_, events| {
-        events.emit::<Power::Session::Protection::TurnOff>(Empty {});
-    });
-    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {});
-}
-
-#[then("retired setup rendering requests no native window or Settings launch")]
-fn no_retired_setup_effect(world: &mut Menu) {
-    assert!(
-        world.view.4.load(Ordering::SeqCst) > 0,
-        "actual logged owner Off must forward native delivery cancellation"
-    );
-    let frames = world.view.0.lock().unwrap();
-    assert!(
-        !frames
-            .iter()
-            .any(|frame| frame.flags.get("open_setup") == Some(&true)),
-        "Off must fence the queued native setup effect, not merely close its window afterward"
-    );
-    assert_eq!(frames.last().unwrap().text["status"], "Mode: Can Sleep");
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 0);
-}
-
-#[then("its named nonfatal failure leaves basic protection On and the setup window visible")]
-fn refused_setup(world: &mut Menu) {
-    let frames = world.view.0.lock().unwrap();
-    assert!(frames.iter().any(|frame| {
-        frame
-            .text
-            .get("setup_message")
-            .is_some_and(|text| text.starts_with("Couldn't open"))
+        })
+        .expect("the explicit Install must enter dispatch");
+    let rendered = serde_json::to_value(begin).unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.correlation().unwrap() == begin.correlation().unwrap()
+            && install_failure(entry)
+                .is_some_and(|fault| fault.failed_genus.as_deref() == rendered["_genus"].as_str())
     }));
-    let frame = frames.last().unwrap();
-    assert!(frame.text["setup_message"].starts_with("Couldn't open"));
-    assert!(frame.flags["setup_visible"]);
-    assert_eq!(frame.text["status"], "Mode: No Sleep");
-    assert!(frame.text["error"].is_empty());
-    drop(frames);
-    assert!(world.queue_trace.0.lock().unwrap().iter().any(|entry| {
-        entry
-            .payload::<Error::Native::Corners::Occurred>()
+    drop(entries);
+    let _ = owner_control::<Power::Session::Protection::Query>(world);
+    assert_eq!(world.corner_power.corners.prompts.load(Ordering::SeqCst), 0);
+    assert!(
+        !world.queue_trace.0.lock().unwrap().iter().any(|entry| entry
+            .payload::<Ui::Accessibility::Install::End>()
             .unwrap()
-            .is_some_and(|fault| {
-                fault.fault_code == "accessibility_settings_open_failed"
-                    && fault.failed_genus.is_some()
-            })
-    }));
-    assert_eq!(world.setup_power.released.load(Ordering::SeqCst), 0);
-    world
-        .bus
-        .as_ref()
-        .unwrap()
-        .emit::<Power::Session::Protection::TurnOff>(Empty {});
-}
-
-#[when(expr = "{word} precedes the queued native trust observation")]
-fn retire_setup(world: &mut Menu, control: String) {
-    open_setup(world, true);
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(true, Ordering::SeqCst);
-    let bus = world.bus.as_ref().unwrap();
-    bus.observe_action::<Power::Corners::Access::Check>(move |check, events| {
-        match control.as_str() {
-            "close" => events.emit::<Ui::Accessibility::Setup::Dismissed>(check),
-            "Off" => events.emit::<Power::Session::Protection::TurnOff>(Empty {}),
-            "Toggle" => events.emit::<Power::Session::Protection::Toggle>(Empty {}),
-            "Quit" => events.emit::<Power::Session::Protection::Quit>(Empty {}),
-            _ => panic!("unknown retirement"),
-        }
-    });
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-}
-
-#[when(expr = "{word} precedes the queued native filter recheck")]
-fn retire_queued_refresh(world: &mut Menu, control: String) {
-    open_setup(world, true);
-    world
-        .setup_power
-        .corners
-        .trusted
-        .store(true, Ordering::SeqCst);
-    let bus = world.bus.as_ref().unwrap();
-    bus.observe_action::<Power::Corners::Access::Observed>(move |checked, events| {
-        match control.as_str() {
-            "close" => events.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession {
-                session: checked.session,
-            }),
-            "Off" => events.emit::<Power::Session::Protection::TurnOff>(Empty {}),
-            "Toggle" => events.emit::<Power::Session::Protection::Toggle>(Empty {}),
-            "Quit" => events.emit::<Power::Session::Protection::Quit>(Empty {}),
-            _ => panic!("unknown retirement"),
-        }
-    });
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-}
-
-#[then("the stale setup cannot open settings or arm optional filtering")]
-fn retired_setup(world: &mut Menu) {
-    assert!(!last(world).flags["setup_visible"]);
-    assert_eq!(world.setup_power.corners.starts.load(Ordering::SeqCst), 0);
-    let before = world.view.0.lock().unwrap().len();
-    let bus = world.bus.as_ref().unwrap();
-    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession {
-        session: world.setup_session,
-    });
-    bus.emit::<Ui::Accessibility::Setup::Completed>(Ui::SetupCompletion {
-        session: world.setup_session,
-        opened: true,
-    });
-    assert!(
-        !world.view.0.lock().unwrap()[before..]
-            .iter()
-            .any(|frame| frame.flags.get("open_setup") == Some(&true))
+            .is_some()),
+        "a failed append must not record a permission request"
     );
-    bus.emit::<Power::Session::Protection::TurnOff>(Empty {});
 }
 
 #[when(expr = "an explicit information activation completes with {word}")]
@@ -4038,6 +3654,15 @@ fn actual_host_missing_parent_in(world: &mut Menu, project: &std::path::Path) {
 }
 
 fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
+    start_host_in(world, root, world.host_power.clone());
+    assert!(world.host_power.held.lock().unwrap().is_empty());
+    assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
+    println!(
+        "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
+    );
+}
+
+fn start_host_in(world: &mut Menu, root: &std::path::Path, power: Arc<dyn PowerApi>) {
     std::fs::create_dir_all(root).unwrap();
     let directory = tempfile::Builder::new()
         .prefix("u")
@@ -4071,7 +3696,7 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
         NativeHost::with_native(
             Box::new(Forward(world.view.clone())),
             location,
-            Arc::new(MacPower::with_api(world.host_power.clone())),
+            Arc::new(MacPower::with_api(power)),
         )
         .unwrap(),
     );
@@ -4083,11 +3708,6 @@ fn actual_host_in(world: &mut Menu, root: &std::path::Path) {
                 .is_some_and(|s| s == "AI2ScreenWake protection: Off")
         })
     });
-    assert!(world.host_power.held.lock().unwrap().is_empty());
-    assert_eq!(world.host_power.acquired.load(Ordering::SeqCst), 0);
-    println!(
-        "ASSERTION_ONLY_HOST startup_off=true real_iokit=true configured_corner=explicitly_absent permission_prompt=false"
-    );
 }
 
 #[then("the hover panel names the existing owner log without journaling its path")]

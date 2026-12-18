@@ -2,9 +2,8 @@
 //! OS-facing callbacks. Resource IDs stay in the concrete native implementation.
 
 use ai2screenwake_backend::contract::{
-    Apply, CornerAuthorization, CornerConfigured, CornerPreference, CornerRefresh, CornerRefreshed,
-    Emitter, Error, Fault, IdleRequest, KvEnvelope, ObservationSink, Power, Registry,
-    RegistryBuilder, StartupError, Ui,
+    Apply, CornerAuthorization, CornerConfigured, CornerPreference, Emitter, Error, Fault,
+    IdleRequest, KvEnvelope, ObservationSink, Power, Registry, RegistryBuilder, StartupError, Ui,
 };
 use std::sync::Arc;
 
@@ -25,8 +24,16 @@ pub trait NativePower: Send + Sync {
         events.emit::<Power::Corners::Access::Queried>(Ui::CornerTrust {
             trusted: false,
             fault: Some(fault),
-            macos_major: None,
         });
+    }
+
+    /// Request the OS prompt after explicit owner admission, never report it as a grant.
+    fn request_accessibility(&self, events: Emitter) {
+        events.error::<Error::Native::Corners::Occurred>(Fault::new(
+            "accessibility_unavailable",
+            "The Accessibility request is unavailable.",
+            true,
+        ));
     }
 
     /// Apply only a corner preference; basic assertion and idle-veto ownership are untouched.
@@ -45,36 +52,6 @@ pub trait NativePower: Send + Sync {
         });
     }
 
-    /// Observe actual nonprompting OS trust for an explicitly open setup window.
-    fn check_accessibility(&self, check: Ui::SetupSession, events: Emitter) {
-        let fault = Fault::new(
-            "accessibility_unavailable",
-            "Accessibility observation is unavailable.",
-            true,
-        );
-        events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        events.emit::<Power::Corners::Access::Observed>(Ui::AccessibilityObservation {
-            session: check.session,
-            trusted: false,
-            fault: Some(fault),
-            macos_major: None,
-        });
-    }
-    /// Reconcile only the optional filter, never acquire/release basic assertions.
-    fn refresh_corners(&self, refresh: CornerRefresh, events: Emitter) {
-        let fault = Fault::new(
-            "corner_refresh_unavailable",
-            "Optional corner setup is unavailable.",
-            true,
-        );
-        events.error::<Error::Native::Corners::Occurred>(fault.clone());
-        events.emit::<Power::Corners::Guard::Refreshed>(CornerRefreshed {
-            installation_id: None,
-            refresh,
-            ready: false,
-            fault: Some(fault),
-        });
-    }
     /// Ordered basic owner admission, also required for optional native corner activation.
     fn authorize_corners(&self, _authorization: CornerAuthorization) {}
     /// Inbound Off/Toggle/Quit retires basic veto and optional filtering before owner handling.
@@ -131,16 +108,6 @@ pub fn register(
     let preference = native.clone();
     builder.on::<Power::Corners::Guard::Configure>(move |request, events| {
         preference.configure_corners(request, events.clone());
-        Ok(())
-    })?;
-    let access = native.clone();
-    builder.on::<Power::Corners::Access::Check>(move |check, events| {
-        access.check_accessibility(check, events.clone());
-        Ok(())
-    })?;
-    let refresh = native.clone();
-    builder.on::<Power::Corners::Guard::Recheck>(move |request, events| {
-        refresh.refresh_corners(request, events.clone());
         Ok(())
     })?;
     let corners = native.clone();
