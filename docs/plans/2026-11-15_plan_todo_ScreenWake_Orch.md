@@ -43,6 +43,16 @@ On unchanged production, `cargo test --locked -p ai2screenwake_client --features
 
 At the same `2434f87e9fc0db45366907c93eb55672336285c9` head, `cargo xtask sanity` passed 25 scenarios and 81 steps. The sole pre-triad `cargo xtask check` passed at attempt `1797623894251-38571`: 408 scenarios, 1,383 steps, 35 AppKit groups, 178.79 runner seconds and 179.12 wall seconds. See `target/check-evidence/1797623894251-38571-summary.json` and [the sole triad correction](<#u24-triad-and-sole-correction>). Live permission, saver-corner efficacy and delivery remain separate.
 
+#### U24 PR #21 provider correction
+
+CodeRabbit review `6417602215`, inline `4982892323` (`b318c401bc468e19755cddf0`), found that a later Inspect let both stale-click cases pass even if `NativeHost` dropped the original input. Reviewed head `2a6646336d36f7d6cec4400c04af095c4e652e07` had tree `ffbc2bcb0052eb5a88c3f0aaa2593d3357a79bb3`. Sole triad fix receipt: `msg_0939b2ec9dde`.
+
+Disposition: The [typed host test](<../../code/crates/ai2screenwake_client/tests/steps/ui.rs>) keeps the zero-prompt, unchanged preference and basic Off checks. After terminal delivery it reads the controlled owner's actual journal. Each click must log its typed Begin and a later rejection with the same correlation and failed genus. Stale Install must produce `accessibility_already_trusted`. Stale Toggle must produce `accessibility_not_trusted`.
+
+`cargo test --locked -p ai2screenwake_client --features ffi --test ui -- --tags '@corner_intent and @real_host' --concurrency 1 --color never` passed both cases and six steps in 3.84 seconds on unchanged production. Temporarily dropping only Install failed its case for missing Begin in 2.94 seconds. Dropping only Toggle failed its case for missing Begin in 2.90 seconds. Both negative runs exited 101 with the other case passing. Logs are in `target/u24-provider-fix/`. The committed correction changes only the test and this record.
+
+Provider fix `task_20e9a6f07da3` / `ctx_663c7b404905`. Baseline: `mod:c48+s85='copilot:gpt-5.6-terra:1M:xhigh'`. The unchanged Copilot session reports `gpt-6.2-sol`, `max`, `long_context` and a 922,000-token prompt limit. Total context capacity is unverified. The coordinator owns the PR reply, scoped confirmation and `M:mergeit`. No live permission or saver-corner witness is claimed.
+
 ### U23 readable log delivery
 
 AndrewC at `2026-12-14T21:21:27-08:00`: "Make these changes, do a curmudgeon review, then merge to main. No CodeRabbit needed." The direct-main waiver applies only to the `Log...` button title, the `Log:` hover row, and the complete readable log that grows downward, with its window. The coordinator owns the triad, its one fix pass, final checks and main readback. U23 stays open until that readback.

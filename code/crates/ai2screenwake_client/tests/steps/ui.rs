@@ -3,11 +3,12 @@
 
 use ai2screenwake_client::{
     contract::{
-        Action, Apply, AssertionsObserved, ClockSample, ControlResult, CornerAuthorization,
-        CornerConfigured, CornerLoss, CornerPreference, CorrelationId, Emitter, Empty, Error,
-        FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest, JournalAppend, KvEnvelope,
-        Log, LogSnapshot, ObservationSink, Outcome, Power, ReadableLog, Registry, RegistryBuilder,
-        Settlement, State, Status, Subscription, Ui, WeakEmitter,
+        self, Action, ActionJournal, Apply, AssertionsObserved, ClockSample, ControlResult,
+        CornerAuthorization, CornerConfigured, CornerLoss, CornerPreference, CorrelationId,
+        Emitter, Empty, Error, FailedApply, Fault, IdGeneration, IdleObserved, IdleRequest,
+        JournalAppend, JournalEntry, KvEnvelope, Log, LogSnapshot, ObservationSink, Outcome, Power,
+        ReadableLog, Registry, RegistryBuilder, Settlement, State, Status, Subscription, Ui,
+        WeakEmitter,
     },
     ffi::{NativeHost, NativeIntent, NativeObserver, observe_menu},
     ipc::{OwnerConnection, OwnerServer, for_current_user},
@@ -32,6 +33,10 @@ use std::{
     },
     time::Duration,
 };
+
+#[path = "../../src/action_log.rs"]
+#[allow(dead_code)]
+mod journal_codec;
 
 #[path = "../../src/ffi/shutdown.rs"]
 #[allow(dead_code)]
@@ -232,6 +237,7 @@ struct Menu {
     info_opened: Option<bool>,
     corner_power: Arc<ControlledCornerPower>,
     corner_on: bool,
+    stale_corner_input: Option<NativeIntent>,
     configure_queue: Arc<Mutex<Option<(CornerPreference, Emitter)>>>,
 }
 
@@ -1201,6 +1207,7 @@ fn delayed_typed_corner_intent(world: &mut Menu, intent: String) {
     );
     refresh_corner_host(world, !initial_trust);
     world.host.as_ref().unwrap().emit(input);
+    world.stale_corner_input = Some(input);
     refresh_corner_host(world, !initial_trust);
 }
 
@@ -1234,6 +1241,66 @@ fn delayed_typed_corner_input_is_rejected(world: &mut Menu) {
         "a stale Install must not toggle the preference"
     );
     assert_eq!(frames.last().unwrap().text["status"], "Mode: Can Sleep");
+    drop(frames);
+
+    // Terminal delivery follows owner disposal, so the journal is no longer being appended.
+    world.host.as_ref().unwrap().emit(NativeIntent::Quit);
+    wait_view(&world.view, |frames| {
+        frames
+            .iter()
+            .any(|frame| frame.flags.get("terminate") == Some(&true))
+    });
+    let endpoint = world.endpoint.as_ref().unwrap();
+    assert!(
+        !endpoint.exists(),
+        "the fixture owner must finish before reading its journal"
+    );
+    let location = for_current_user(endpoint.parent().unwrap().into());
+    let history = journal_codec::FileJournal::open_with_readable_log(
+        &location.directory,
+        location.uid,
+        Ok(location.directory.join("unused-test.log")),
+    )
+    .unwrap()
+    .history()
+    .unwrap();
+    match world.stale_corner_input.unwrap() {
+        NativeIntent::InstallCorners => {
+            assert_corner_rejection::<Ui::Accessibility::Install::Begin>(
+                &history.entries,
+                "accessibility_already_trusted",
+            )
+        }
+        NativeIntent::ToggleCorners => assert_corner_rejection::<Ui::Accessibility::Toggle::Begin>(
+            &history.entries,
+            "accessibility_not_trusted",
+        ),
+        _ => unreachable!("the fixture sends only the rendered corner input"),
+    }
+}
+
+fn assert_corner_rejection<A: Action<Payload = Empty>>(entries: &[JournalEntry], code: &str) {
+    let begin = entries
+        .iter()
+        .find(|entry| entry.envelope.payload::<A>().unwrap().is_some())
+        .unwrap_or_else(|| panic!("missing typed Begin for {code}"));
+    let correlation = begin.envelope.correlation().unwrap();
+    let packet = serde_json::to_value(&begin.envelope).unwrap();
+    assert!(
+        entries.iter().any(|entry| {
+            entry.sequence > begin.sequence
+                && entry.envelope.correlation().unwrap() == correlation
+                && entry
+                    .envelope
+                    .payload::<Error::Native::Corners::Occurred>()
+                    .unwrap()
+                    .is_some_and(|fault| {
+                        fault.fault_code == code
+                            && fault.failed_genus.as_deref() == packet["_genus"].as_str()
+                    })
+        }),
+        "missing {code} rejection attributed to the typed Begin"
+    );
 }
 
 #[when("a new hover Install arrives after trust is revoked")]
