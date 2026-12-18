@@ -80,7 +80,7 @@ enum MenuContractFailure: Error {
 private func hoverFixtureCopy(protection: String = "Off") -> [String: String] {
     [
         "hover_protection_label": "No Sleep:", "hover_protection_value": protection,
-        "hover_corner_label": "Prevent corner sleep:", "hover_corner_value": "Click to install",
+        "hover_corner_label": "Block Sleep Corners:", "hover_corner_value": "Click to install",
         "hover_version_label": "Version:", "hover_log_label": "Log:", "hover_site_label": "Website:",
     ]
 }
@@ -145,7 +145,7 @@ func runLogWindowContract(assets: URL) throws {
         "quit": "Quit", "error": "", "tooltip": "Off", "cycle_preview": "Cycle TV",
         "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
-        "corner_help": "Prevent corner sleep: Install",
+        "corner_help": "Block Sleep Corners: Install",
     ].merging(hoverFixtureCopy()) { current, _ in current }
     let previousOrigin = scroll.contentView.bounds.origin
     observed.receive(text: menu, flags: [
@@ -309,10 +309,10 @@ func runMenuBarContracts(assets: URL) throws {
         "version": buildVersion(),
         "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website",
         "info_url": "https://ai2sw.info",
-        "corner_help": "Prevent corner sleep: Install",
+        "corner_help": "Block Sleep Corners: Install",
     ].merging(hoverFixtureCopy()) { current, _ in current }
     let routeFlags = ["terminate": false, "quit_enabled": true,
-                      "toggle_enabled": true, "setup_enabled": true,
+                      "toggle_enabled": true, "corner_enabled": true,
                       "corner_installed": false, "corner_on": true]
     routeView.render(text: routeText, flags: routeFlags)
     func routed(_ type: NSEvent.EventType, x: CGFloat = 11, control: Bool = false,
@@ -722,10 +722,10 @@ func runMenuBarContracts(assets: URL) throws {
         "cycle_preview": "Cycle TV: No Sleep, Can Sleep, Error preview",
         "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
-        "corner_help": "Prevent corner sleep: Install",
+        "corner_help": "Block Sleep Corners: Install",
     ].merging(hoverFixtureCopy(protection: "Pending")) { current, _ in current }
     var flags = ["terminate": false, "quit_enabled": true,
-                 "toggle_enabled": true, "setup_enabled": true,
+                 "toggle_enabled": true, "corner_enabled": true,
                  "corner_installed": false, "corner_on": true]
     let observed = ObservedMenu()
     observed.onTermination = { exits += 1 }
@@ -940,8 +940,7 @@ func runMenuBarContracts(assets: URL) throws {
     observed.receive(text: [:], flags: ["terminate": true])
     try require(replies == [false, true], "Only a later successful observed cleanup may approve the retry")
     print("Given observed Rust termination, When rendered, Then native termination is requested once")
-    try runAccessibilitySetupContracts(assets: assets, text: text, flags: flags)
-    try runInstallerWindowContracts(assets: assets)
+    try runCornerControlContracts(assets: assets)
     try runStatusHoverContracts(assets: assets)
 }
 
@@ -996,7 +995,7 @@ func runStatusHoverContracts(assets: URL) throws {
         },
         emit: {
             inputs.append($0)
-            if [.openInfo, .openSetup, .showLog].contains($0) {
+            if [.openInfo, .installCorners, .showLog].contains($0) {
                 linkDismissals.append(orderedPanel?.isVisible == false)
             }
         }, terminate: { exits += 1 }
@@ -1033,7 +1032,7 @@ func runStatusHoverContracts(assets: URL) throws {
     }
     let tooltip = """
         \u{2022} No Sleep: Off
-        \u{2022} Prevent corner sleep: Not installed
+        \u{2022} Block Sleep Corners: Not installed
         \u{2022} Version: \(buildVersion())
         \u{2022} Website: https://ai2sw.info
         """
@@ -1047,11 +1046,11 @@ func runStatusHoverContracts(assets: URL) throws {
         "quit": "Quit", "error": "", "tooltip": tooltip, "cycle_preview": "Cycle TV",
         "version": buildVersion(),
         "info_label": "About AI2ScreenWake", "info_help": "Open the AI2ScreenWake website", "info_url": website,
-        "corner_help": "Prevent corner sleep: Install",
+        "corner_help": "Block Sleep Corners: Install",
         "hover_log_value": logLink, "hover_log_path": logPath,
     ].merging(hoverFixtureCopy()) { current, _ in current }
     let flags = ["terminate": false, "quit_enabled": true,
-                 "toggle_enabled": true, "setup_enabled": true,
+                 "toggle_enabled": true, "corner_enabled": true,
                  "corner_installed": false, "corner_on": true]
     view.render(text: text, flags: flags)
     let buttonFrame = anchor.convertToScreen(view.button.convert(view.button.bounds, to: nil))
@@ -1108,7 +1107,7 @@ func runStatusHoverContracts(assets: URL) throws {
     pointer.location = center
     let captions = panel.contentView?.subviews.compactMap { $0 as? NSTextField } ?? []
     try require(captions.map(\.stringValue) == [
-        "• No Sleep: Off", "• Prevent corner sleep:", "• Version: \(buildVersion())", "• Log:", "• Website:"
+        "• No Sleep: Off", "• Block Sleep Corners:", "• Version: \(buildVersion())", "• Log:", "• Website:"
     ], "the popup must lay out the labeled projection rather than use the status help as content")
     try require(captions.allSatisfy { !$0.isEditable && !$0.isSelectable &&
                 panel.contentView?.bounds.contains($0.frame) == true },
@@ -1213,9 +1212,9 @@ func runStatusHoverContracts(assets: URL) throws {
     observed.attach(view)
     var rejected = flags
     rejected["termination_failed"] = true
-    rejected["setup_enabled"] = false
+    rejected["corner_enabled"] = false
     var beforeQuit = rejected
-    beforeQuit["setup_enabled"] = true
+    beforeQuit["corner_enabled"] = true
     observed.observed(text: updated, flags: flags)
     observed.observed(text: updated, flags: beforeQuit)
     view.quit()
@@ -1290,7 +1289,7 @@ func runStatusHoverContracts(assets: URL) throws {
 
     let install = try link(named: "Click to install")
     try click(install, sends: nil)
-    try click(install, sends: .openSetup)
+    try click(install, sends: .installCorners)
     let afterInstall = inputs.count
     _ = install.accessibilityPerformPress()
     try require(inputs.count == afterInstall, "a dismissed link must not dispatch")
@@ -1298,8 +1297,8 @@ func runStatusHoverContracts(assets: URL) throws {
     try click(link(named: logLink), sends: .showLog)
     try reopen()
     try click(link(named: website), sends: .openInfo)
-    try require(openedURLs.isEmpty && view.logWindow == nil && view.setupWindow == nil,
-                "hover links must wait for their existing Rust effects")
+    try require(openedURLs.isEmpty && view.logWindow == nil,
+                "hover links only send typed intents to Rust")
     var effect = flags
     effect["open_info"] = true
     view.render(text: updated, flags: effect)
@@ -1312,14 +1311,14 @@ func runStatusHoverContracts(assets: URL) throws {
     updated["hover_corner_value"] = "Installed, On"
     updated.removeValue(forKey: "hover_log_value")
     updated.removeValue(forKey: "hover_log_path")
-    try click(install, sends: .openSetup) {
+    try click(install, sends: .installCorners) {
         view.render(text: updated, flags: installed)
     }
-    try require(view.setupWindow == nil && openedURLs.map(\.absoluteString) == [website],
-                "a queued Install click asks Rust rather than opening Settings or toggling locally")
+    try require(openedURLs.map(\.absoluteString) == [website],
+                "a queued Install click asks Rust rather than opening a URL or toggling locally")
     try reopen()
     try require(visibleLinks().map { $0.attributedTitle.string } == ["Log...", website],
-                "installed corners must not link to setup and an unavailable path must leave Log reachable")
+                "installed corners must not offer Install and an unavailable path must leave Log reachable")
     let showLogLink = try link(named: "Log...")
     try require(showLogLink.accessibilityPerformPress() && userInputs.last == .showLog &&
                 linkDismissals.last == true && !panel.isVisible,
@@ -1336,73 +1335,39 @@ func runStatusHoverContracts(assets: URL) throws {
 }
 
 @MainActor
-func runInstallerWindowContracts(assets: URL) throws {
+func runCornerControlContracts(assets: URL) throws {
     guard MenuContractApplication.shared is MenuContractApplication else {
-        throw MenuContractFailure.failed("Installer contracts require the nonpresenting contract application")
+        throw MenuContractFailure.failed("Corner controls require the nonpresenting contract application")
     }
     NSApplication.shared.setActivationPolicy(.prohibited)
     var failures: [String] = []
     func check(_ value: @autoclosure () -> Bool, _ requirement: String) {
         if !value() { failures.append(requirement) }
     }
-    var anchor: SettingsWindowAnchor? = SettingsWindowAnchor(
-        bounds: NSRect(x: 3076, y: 30, width: 740, height: 625), primaryHeight: 2160,
-        visibleFrames: [NSRect(x: 0, y: 0, width: 5120, height: 2135)]
-    )
-    var reads = 0
-    var openings = 0
-    var drags: [NSDraggingItem] = []
+    var openedURLs: [URL] = []
     var inputs: [NativeIntent] = []
-    let application = assets.deletingLastPathComponent().appendingPathComponent("Installer Contract.app")
-    let observer = ObservedMenu()
-    var cancelDuringOpen = false
-    var cancelledWindow: NSWindow?
-    weak var installer: MenuBarController?
     let view = try MenuBarController(
-        assets: assets, makeStatusButton: { _ in (nil, NSButton()) },
-        openURL: { _ in
-            guard let window = installer?.setupWindow else {
-                preconditionFailure("The installer fixture must hide the window before it is ordered")
-            }
-            window.alphaValue = 0
-            window.ignoresMouseEvents = true
-            openings += 1
-            if cancelDuringOpen {
-                cancelledWindow = window
-                observer.observed(text: [:], flags: ["cancel_setup": true])
-            }
-            return true
-        },
-        currentApplication: { application },
-        settingsWindow: { reads += 1; return anchor },
-        beginSetupDrag: { _, _, item in drags.append(item) },
+        assets: assets, displaySurfaces: false,
+        openURL: { openedURLs.append($0); return false },
         emit: { inputs.append($0) }, terminate: {}
     )
-    installer = view
-    observer.attach(view)
     let text = [
         "status": "Mode: Can Sleep", "icon_asset": "menu-off", "preview_asset": "preview-off",
         "badge": "", "accessibility": "AI2ScreenWake protection: Off", "show_log": "Log...",
         "open_menu": "Open menu", "quit": "Quit", "error": "", "tooltip": "Off",
         "cycle_preview": "Cycle TV", "version": buildVersion(), "info_label": "About AI2ScreenWake",
         "info_help": "Open the AI2ScreenWake website", "info_url": "https://ai2sw.info",
-        "setup_session": "7",
-        "corner_help": "Prevent corner sleep: Install",
-        "setup_title": "Stop sleep corners",
-        "setup_instruction": "To stop sleep corners, enable device control by dragging the icon to the panel above",
-        "setup_explanation": "Legacy explanation must no longer render.",
-        "setup_drag_label": "Drag AI2ScreenWake to the panel above",
-        "setup_message": "",
-        "setup_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "corner_help": "Block Sleep Corners: Install",
     ].merging(hoverFixtureCopy()) { current, _ in current }
-    var flags = ["terminate": false, "quit_enabled": true,
-                 "toggle_enabled": true, "setup_enabled": true,
+    let flags = ["terminate": false, "quit_enabled": true,
+                 "toggle_enabled": true, "corner_enabled": true,
                  "corner_installed": false, "corner_on": true]
+    let windows = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
     view.render(text: text, flags: flags)
-    check(view.setupWindow == nil && reads == 0 && openings == 0,
-          "Ordinary renders must not create setup or inspect Settings windows")
+    check(inputs.isEmpty && openedURLs.isEmpty,
+          "Ordinary renders must not request permission or open a URL")
     check(view.popover.contentSize == NSSize(width: 176, height: 168),
-          "CompactCornerControls: replacing the wrapping setup button must restore 176 x 168")
+          "CompactCornerControls: the approved controls must fit 176 x 168")
     guard let menu = view.popover.contentViewController?.view else {
         throw MenuContractFailure.failed("Corner controls require the native menu")
     }
@@ -1415,7 +1380,7 @@ func runInstallerWindowContracts(assets: URL) throws {
           view.infoItem.frame.minX > view.preview.frame.maxX,
           "BoldCornerSymbols: equal 20-point controls must fit symmetrically clear of the TV")
     let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .bold)
-    for (control, symbol) in [(view.infoItem, "info.circle"), (view.cornerItem, "arrow.down.to.line")] {
+    for (control, symbol) in [(view.infoItem, "info.circle"), (view.cornerItem, "viewfinder")] {
         let expected = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(symbolConfiguration)
         check(!control.isBordered && control.image != nil && expected != nil &&
@@ -1429,7 +1394,7 @@ func runInstallerWindowContracts(assets: URL) throws {
         ("Off", true, false, NSColor.secondaryLabelColor),
     ] {
         var packet = text
-        packet["corner_help"] = "Prevent corner sleep: \(state)"
+        packet["corner_help"] = "Block Sleep Corners: \(state)"
         var rendered = flags
         rendered["corner_installed"] = installed
         rendered["corner_on"] = on
@@ -1441,291 +1406,12 @@ func runInstallerWindowContracts(assets: URL) throws {
               "CornerControlProjection: \(state) tint, tooltip and accessibility must follow Rust")
         let before = inputs.count
         view.cornerItem.performClick(nil)
-        check(Array(inputs.dropFirst(before)) == [.activateCorners] && openings == 0,
-              "CornerControlRouting: every state emits one typed input without native permission policy")
+        check(Array(inputs.dropFirst(before)) == [.activateCorners] && openedURLs.isEmpty &&
+              Set(NSApplication.shared.windows.map(ObjectIdentifier.init)) == windows,
+              "CornerControlRouting: every state emits one typed input, with no Swift window or URL effect")
     }
-    view.render(text: text, flags: flags)
-    flags["setup_visible"] = true
-    flags["open_setup"] = true
-    observer.observed(text: text, flags: flags)
-    observer.observed(text: [:], flags: ["cancel_setup": true])
-    try drainMainQueue(after: "cancelling queued installer admission")
-    check(view.setupWindow == nil && reads == 0 && openings == 0,
-          "Cancelled setup must not create a window or open Settings")
-    let peer = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 440),
-                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    peer.isReleasedWhenClosed = false
-    orderInvisible(peer)
-    defer { peer.close() }
-    observer.observed(text: text, flags: flags)
-    try drainMainQueue(after: "admitting installer opening")
-    guard let window = view.setupWindow, let content = window.contentView,
-          let icon = view.setupIcon, let heading = view.setupInstruction,
-          let status = view.setupMessage else {
-        throw MenuContractFailure.failed("Installer effect must construct its nonpresenting window")
-    }
-    defer { window.orderOut(nil); window.close() }
-    check(openings == 1 && reads == 1 && inputs.last == .setupOpened(session: 7, opened: true),
-          "Injected Settings acceptance must report one successful open and read its frame once")
-    let openedAtFront = window.isVisible && peer.isVisible && window.level == .normal &&
-        window.orderedIndex < peer.orderedIndex && window.canBecomeKey && !NSApplication.shared.isActive
-    peer.setFrame(window.frame, display: false)
-    peer.orderFrontRegardless()
-    flags["open_setup"] = false
-    view.render(text: text, flags: flags)
-    check(openedAtFront && peer.orderedIndex < window.orderedIndex,
-          "InstallerOrdersFrontOnce: openedAtFront=\(openedAtFront) level=\(window.level.rawValue) windowOrder=\(window.orderedIndex) peerOrder=\(peer.orderedIndex)")
-    window.orderOut(nil)
-    view.render(text: text, flags: flags)
-    check(window.frame.width == 508 && window.frame.minX == 3308 && window.frame.maxY == 1505,
-          "SectionAnchoredPlacement: measured Settings content must align at x=3308, width=508, Cocoa top=1505; actual \(window.frame)")
-    anchor = SettingsWindowAnchor(
-        bounds: NSRect(x: -1000, y: 80, width: 740, height: 625), primaryHeight: 1080,
-        visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1055),
-                        NSRect(x: -1280, y: -200, width: 1280, height: 1280)]
-    )
-    view.render(text: text, flags: flags)
-    check(window.frame.width == 508 && window.frame.minX == -768 && window.frame.maxY == 375,
-          "NegativeOriginPlacement: re-anchor to the Settings secondary screen using primary-height conversion; actual \(window.frame)")
-    anchor = SettingsWindowAnchor(
-        bounds: NSRect(x: 300, y: 700, width: 740, height: 300), primaryHeight: 1080,
-        visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1055)]
-    )
-    view.render(text: text, flags: flags)
-    check(window.frame.width == 508 && window.frame.minX == 532 && window.frame.minY == 0,
-          "VisibleFrameClamp: insufficient space below clamps the complete installer into the same screen; actual \(window.frame)")
-    check(!window.isVisible && reads == 5 && openings == 1,
-          "Setup ticks must follow Settings movement without ordering setup again or reopening Settings")
-    let point = NSPoint(x: 24, y: icon.frame.midY)
-    let source = content.hitTest(point)
-    check(source === icon, "WholeButtonDrag: a point far from the icon must hit the whole drag source")
-    let event = NSEvent.mouseEvent(
-        with: .leftMouseDown, location: content.convert(point, to: nil), modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-    )!
-    if source === icon { icon.mouseDown(with: event) }
-    let pasteboard = NSPasteboard.withUniqueName()
-    defer { pasteboard.releaseGlobally() }
-    if let writer = drags.first?.item as? NSPasteboardWriting {
-        check(pasteboard.writeObjects([writer]) && pasteboard.string(forType: .fileURL) == application.absoluteString,
-              "WholeButtonDrag must preserve the real NSURL file writer with spaces encoded")
-    } else {
-        failures.append("WholeButtonDrag: mouse-down did not begin the injected native file drag")
-    }
-    check(drags.count == 1 && icon.accessibilityRole() == .button,
-          "WholeButtonDrag must be one keyboard-accessible labelled button source")
-    check(icon.icon.frame.size == NSSize(width: 288, height: 288) &&
-          icon.bounds.contains(icon.icon.frame) &&
-          icon.icon.frame.midX == icon.bounds.midX && icon.icon.frame.midY == icon.bounds.midY &&
-          icon.accessibilityLabel() == text["setup_drag_label"],
-          "WholeButtonDrag: the actual proportional icon must be 288 points, centered in the labelled button")
-    check(content.subviews.count == 2 && status.superview == nil,
-          "ConciseInstallerCopy: normal setup must contain only its instruction and drag source")
-    check(heading.frame.minY > icon.frame.maxY && icon.frame.minY == 20,
-          "CleanInstallerLayout: instruction and large drag target fit without an empty status row")
-    for label in [heading] {
-        let measured = label.cell?.cellSize(forBounds: label.bounds) ?? .zero
-        check(content.bounds.contains(label.frame) && measured.height > 0 &&
-              measured.height <= label.frame.height && measured.width <= label.frame.width,
-              "CleanInstallerLayout: actual wrapping copy must fit \(label.frame)")
-    }
-    _ = view.windowShouldClose(window)
-    let closedReads = reads
-    view.render(text: text, flags: flags)
-    check(!window.isVisible && reads == closedReads && openings == 1,
-          "Retired setup must never order, re-anchor or reopen")
-    var normal = text
-    normal["setup_session"] = "8"
-    normal["setup_message"] = ""
-    flags["open_setup"] = true
-    view.render(text: normal, flags: flags)
-    guard let normalWindow = view.setupWindow, let normalContent = normalWindow.contentView,
-          let failureLine = view.setupMessage else {
-        throw MenuContractFailure.failed("Setup status contract requires the nonpresenting window")
-    }
-    check(normalContent.subviews.count == 2 && !normalContent.subviews.contains(failureLine),
-          "SetupNormalHasNoStatus: ordinary untrusted setup must show only the instruction and drag source")
-    normal["setup_message"] = "Couldn't open System Settings."
-    flags["open_setup"] = false
-    view.render(text: normal, flags: flags)
-    check(normalContent.subviews.contains(failureLine) && !failureLine.isHidden &&
-          !failureLine.isEditable && !failureLine.isSelectable &&
-          failureLine.currentEditor() == nil && failureLine.stringValue == normal["setup_message"],
-          "SetupFailureIsPlainLabel: a real failure must be short, not selectable or highlighted")
-    defer { normalWindow.close() }
-    check(normalWindow.isVisible, "The setup window must be ordered for the close contract")
-    let beforeEscape = inputs.count
-    try sendEscape(to: normalWindow)
-    let escaped = Array(inputs.dropFirst(beforeEscape))
-    check(escaped == [.closeSetup(session: 8)],
-          "SetupEscapeRequestsClose: Escape must emit one CloseSetup for session 8, got \(escaped)")
-    check(normalWindow.isVisible, "Escape must leave setup open until the Rust render")
-    flags["setup_visible"] = false
-    view.render(text: normal, flags: flags)
-    check(!normalWindow.isVisible, "The Rust render must hide the dismissed setup window")
-
-    cancelDuringOpen = true
-    let previousOpenings = openings
-    var cancelled = text
-    cancelled["setup_session"] = "9"
-    flags["setup_visible"] = true
-    flags["open_setup"] = true
-    observer.observed(text: cancelled, flags: flags)
-    try drainMainQueue(after: "cancelling from the Settings opener")
-    guard let cancelledWindow else {
-        throw MenuContractFailure.failed("The cancelled installer must reach the injected Settings opener")
-    }
-    defer { cancelledWindow.orderOut(nil); cancelledWindow.close() }
-    let orderedBeforeHide = cancelledWindow.isVisible
-    let cancelledReads = reads
-    flags["open_setup"] = false
-    view.render(text: cancelled, flags: flags)
-    check(openings == previousOpenings + 1 && inputs.last == .setupOpened(session: 9, opened: true) &&
-          !orderedBeforeHide && !cancelledWindow.isVisible && reads == cancelledReads,
-          "InstallerCancelsWhileOpeningSettings: orderedBeforeHide=\(orderedBeforeHide) staleAnchorReads=\(reads - cancelledReads)")
-    for failure in failures { print("INSTALLER_CONTRACT_FAILED \(failure)") }
     if !failures.isEmpty { throw MenuContractFailure.failed(failures.joined(separator: "\n")) }
-    print("Given inactive ScreenWake, When setup opens, Then it comes forward once at the normal window level")
-    print("Given cancellation during the Settings call, When setup returns, Then the drag window does not order")
-    print("Given the setup window for session 8, When the window receives Escape, Then it sends CloseSetup once")
-    print("Given supplied Settings frames and a real bundle URL, When the installer renders and its edge is pressed, Then section anchoring, whole-button dragging and unclipped concise copy pass")
-}
-
-@MainActor
-private func runAccessibilitySetupContracts(assets: URL, text: [String: String], flags: [String: Bool]) throws {
-    func require(_ value: @autoclosure () -> Bool, _ why: String) throws {
-        if !value() { throw MenuContractFailure.failed(why) }
-    }
-
-    let current = Bundle.main.bundleURL.standardizedFileURL
-    var currentItems: [NSDraggingItem] = []
-    let currentDrag = ApplicationIconDragView(applicationURL: current, beginDrag: { _, _, item in
-        currentItems.append(item)
-    })
-    let dragWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 400),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-    dragWindow.isReleasedWhenClosed = false
-    dragWindow.contentView?.addSubview(currentDrag)
-    currentDrag.needsLayout = true
-    currentDrag.layoutSubtreeIfNeeded()
-    defer { currentDrag.removeFromSuperview(); dragWindow.close() }
-    let edge = NSPoint(x: currentDrag.frame.minX + 4, y: currentDrag.frame.midY)
-    try require(dragWindow.contentView?.hitTest(edge) === currentDrag,
-                "The entire current-bundle drag button receives a point outside its icon")
-    let down = NSEvent.mouseEvent(
-        with: .leftMouseDown, location: edge, modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dragWindow.windowNumber,
-        context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-    )!
-    currentDrag.mouseDown(with: down)
-    let pasteboard = NSPasteboard.withUniqueName()
-    defer { pasteboard.releaseGlobally() }
-    guard currentItems.count == 1, let writer = currentItems.first?.item as? NSPasteboardWriting else {
-        throw MenuContractFailure.failed("Native dragging item has no file-URL pasteboard writer")
-    }
-    try require(pasteboard.writeObjects([writer]) &&
-                pasteboard.string(forType: .fileURL) == current.absoluteString,
-                "A current-bundle button-edge Down begins one real NSURL file drag without a general-clipboard write")
-    var template = Array(FileManager.default.temporaryDirectory.appendingPathComponent("ai2sw-drag-XXXXXX").path.utf8CString)
-    let temporaryPath = template.withUnsafeMutableBufferPointer { buffer -> String? in
-        guard let created = mkdtemp(buffer.baseAddress!) else { return nil }
-        return String(cString: created)
-    }
-    guard let temporaryPath else {
-        throw MenuContractFailure.failed("Cannot create the owned temporary drag fixture")
-    }
-    let temporary = URL(fileURLWithPath: temporaryPath, isDirectory: true)
-    defer { try! FileManager.default.removeItem(at: temporary) }
-    let fixture = temporary.appendingPathComponent("Accessibility Contract.app", isDirectory: true)
-    try require(!FileManager.default.fileExists(atPath: fixture.path),
-                "The owned application-path fixture must not replace existing work")
-    try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
-    var inputs: [NativeIntent] = []
-    var opened: [URL] = []
-    let setup = try MenuBarController(
-        assets: assets, displaySurfaces: false,
-        openURL: { opened.append($0); return false },
-        currentApplication: { fixture },
-        settingsWindow: { nil },
-        emit: { inputs.append($0) }, terminate: {}
-    )
-    var packet = text
-    packet["setup_session"] = "7"
-    packet["setup_title"] = "Stop sleep corners"
-    packet["setup_instruction"] = "To stop sleep corners, enable device control by dragging the icon to the panel above"
-    packet["setup_drag_label"] = "Drag AI2ScreenWake to the panel above"
-    packet["setup_message"] = ""
-    packet["setup_url"] = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    var rendering = flags
-    rendering["toggle_enabled"] = true
-    setup.render(text: packet, flags: rendering)
-    setup.cornerItem.performClick(nil)
-    try require(inputs == [.activateCorners] && opened.isEmpty && setup.setupWindow == nil,
-                "Only explicit selection emits corner-control intent; Rust decides setup versus preference")
-    let delayed = try MenuBarController(
-        assets: assets, displaySurfaces: false,
-        openURL: { opened.append($0); return false },
-        currentApplication: { fixture },
-        settingsWindow: { nil },
-        emit: { inputs.append($0) }, terminate: {}
-    )
-    let delayedObserver = ObservedMenu()
-    delayedObserver.attach(delayed)
-    var delayedFlags = rendering
-    delayedFlags["setup_visible"] = true
-    delayedFlags["open_setup"] = true
-    delayedObserver.observed(text: packet, flags: delayedFlags)
-    delayedObserver.observed(text: packet, flags: rendering.merging(["cancel_setup": true], uniquingKeysWith: { _, new in new }))
-    try drainMainQueue(after: "revoking a queued setup opening")
-    try require(opened.isEmpty && delayed.setupWindow == nil,
-                "An opening already queued through actual ObservedMenu.observed must be revoked before native execution")
-    print("NATIVE_SETUP_ASYNC_RETIREMENT queued_observed=true settings_calls=0 window_created=false")
-    delayedObserver.observed(text: packet, flags: delayedFlags)
-    try drainMainQueue(after: "queuing a current setup opening")
-    try require(opened.count == 1 && delayed.setupWindow != nil,
-                "A current opening through actual ObservedMenu.observed still executes exactly once")
-    if let window = delayed.setupWindow { _ = delayed.windowShouldClose(window) }
-    opened.removeAll()
-    rendering["setup_visible"] = true
-    rendering["open_setup"] = true
-    setup.render(text: packet, flags: rendering)
-    guard let window = setup.setupWindow, let content = window.contentView,
-          let icon = setup.setupIcon, let heading = setup.setupInstruction,
-          let message = setup.setupMessage else {
-        throw MenuContractFailure.failed("The logged effect did not construct all native setup content")
-    }
-    try require(!window.isVisible && inputs.last == .setupOpened(session: 7, opened: false) &&
-                opened.map(\.absoluteString) == [packet["setup_url"]!],
-                "The nonpresenting collaborator reports actual workspace refusal without opening real settings")
-    pasteboard.clearContents()
-    guard let appWriter = icon.draggingItem().item as? NSPasteboardWriting else {
-        throw MenuContractFailure.failed("The current-application icon has no actual native file drag")
-    }
-    try require(icon.applicationURL == fixture && pasteboard.writeObjects([appWriter]) &&
-                pasteboard.string(forType: .fileURL) == fixture.absoluteString &&
-                icon.image != nil && icon.icon.frame.size == NSSize(width: 288, height: 288),
-                "The setup icon uses the actual resolved application URL, with spaces safely encoded, not a helper or picture-only drag")
-    for label in [heading] {
-        let measured = label.cell?.cellSize(forBounds: label.bounds) ?? .zero
-        try require(content.bounds.contains(label.frame) && measured.height > 0 &&
-                    measured.height <= label.frame.height && measured.width <= label.frame.width,
-                    "Rust setup copy must fit its real wrapping native geometry: \(label.stringValue) \(measured)/\(label.frame.size)")
-    }
-    try require(heading.stringValue == packet["setup_instruction"] &&
-                content.bounds.contains(icon.frame) && content.subviews.count == 2 &&
-                heading.frame.minY > icon.frame.maxY && message.superview == nil,
-                "Normal setup has only instructions and the drag button, without status or a UI permission timer")
-    rendering["open_setup"] = false
-    setup.render(text: packet, flags: rendering)
-    try require(opened.count == 1, "Background setup updates never reopen System Settings")
-    try require(!setup.windowShouldClose(window) && inputs.last == .closeSetup(session: 7),
-                "Setup close stops observation and emits only its typed setup lifetime, never CloseLog")
-    rendering["setup_visible"] = false
-    setup.render(text: packet, flags: rendering)
-    try require(opened.count == 1,
-                "Closed and stale ordinary rendering cannot restart setup observation or settings")
-    print("NATIVE_ACCESSIBILITY_SETUP current_bundle=\(current.absoluteString) file_drag=\(fixture.absoluteString) menu=\(setup.popover.contentSize) instruction=\(heading.frame) drag=\(icon.frame) status=\(message.frame) ui_permission_timer=false workspace_calls=\(opened.count)")
+    print("Given Block Sleep Corners in each trust and preference state, When clicked, Then the bracket control emits one typed input without opening a window or URL")
 }
 #endif
 // end MenuBarContractTests.swift

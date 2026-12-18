@@ -52,20 +52,14 @@ pub enum NativeIntent {
     InfoOpened,
     /// The native workspace refused the logged website effect.
     InfoFailed,
-    /// Explicitly open optional Accessibility setup, never ordinary protection.
-    OpenSetup,
+    /// Explicitly request Accessibility for optional corner protection.
+    InstallCorners,
     /// Refresh actual nonprompting corner authorization when the native menu opens.
     QueryCorners,
     /// Refresh corner authorization for hover without retrying an unchanged guard.
     InspectCorners,
     /// Install or toggle the Rust-owned corner preference from observed trust.
     ActivateCorners,
-    /// Workspace acceptance for this exact setup-window lifetime.
-    SetupOpened { session: u64, opened: bool },
-    /// Recheck actual nonprompting OS trust while that window remains open.
-    CheckAccessibility { session: u64 },
-    /// Close only the matching setup window, not the diagnostic log.
-    CloseSetup { session: u64 },
     /// Request existing explicit native resource cleanup.
     Quit,
     /// Report a native rendering fault through canonical errors.
@@ -102,7 +96,6 @@ impl HoverLogTarget {
 struct RenderSink {
     observer: Arc<dyn NativeObserver>,
     terminal: Option<TerminalDelivery>,
-    setup_activation: Mutex<Option<(CorrelationId, Option<u64>)>>,
     hover_log: Option<HoverLogTarget>,
     hover_log_verified: AtomicBool,
 }
@@ -127,88 +120,8 @@ impl ObservationSink for RenderSink {
         {
             self.hover_log_verified.store(false, Ordering::Relaxed);
         }
-        let mut cancel_setup = false;
-        let mut activation = self
-            .setup_activation
-            .lock()
-            .expect("setup delivery poisoned");
-        if envelope
-            .payload::<Ui::Accessibility::Setup::Activated>()
-            .expect("canonical setup input")
-            .is_some()
-        {
-            activation
-                .get_or_insert((envelope.correlation().expect("canonical correlation"), None));
-        } else if let Some((origin, None)) = activation.as_ref()
-            && envelope
-                .payload::<Error::Native::Corners::Occurred>()
-                .expect("canonical corner error")
-                .is_some()
-            && *origin == envelope.correlation().expect("canonical correlation")
-        {
-            *activation = None;
-        }
-        if envelope
-            .payload::<Power::Session::Protection::TurnOff>()
-            .expect("canonical control")
-            .is_some()
-            || envelope
-                .payload::<Power::Session::Protection::Toggle>()
-                .expect("canonical control")
-                .is_some()
-            || envelope
-                .payload::<Power::Session::Protection::Quit>()
-                .expect("canonical control")
-                .is_some()
-        {
-            *activation = None;
-            cancel_setup = true;
-        }
-        if let Some(window) = envelope
-            .payload::<Ui::Accessibility::Setup::Dismissed>()
-            .expect("canonical setup input")
-            && activation
-                .as_ref()
-                .is_some_and(|(_, session)| *session == Some(window.session))
-        {
-            *activation = None;
-            cancel_setup = true;
-        }
-        if let Some(state) = envelope
-            .payload::<Ui::Accessibility::Setup::Changed>()
-            .expect("canonical setup observation")
-        {
-            if !state.visible
-                && activation
-                    .as_ref()
-                    .is_some_and(|(_, session)| *session == Some(state.session))
-            {
-                *activation = None;
-                cancel_setup = true;
-            } else if let Some((origin, session)) = activation.as_mut()
-                && *origin == envelope.correlation().expect("canonical correlation")
-            {
-                *session = Some(state.session);
-            }
-        }
-        let setup_live = activation.as_ref().is_some_and(|(origin, _)| {
-            *origin == envelope.correlation().expect("canonical correlation")
-        });
-        drop(activation);
-        if cancel_setup {
-            // This logged control revokes native in-flight delivery before the next main-queue turn.
-            self.observer.observed(
-                HashMap::new(),
-                HashMap::from([("cancel_setup".into(), true)]),
-            );
-        }
         match envelope.payload::<Ui::Menu::Presentation::Render>() {
             Ok(Some(mut render)) => {
-                // Admission can retire the effect before its queued render reaches native delivery.
-                if render.flags.get("open_setup") == Some(&true) && !setup_live {
-                    render.flags.insert("open_setup".into(), false);
-                    render.flags.insert("setup_visible".into(), false);
-                }
                 if render.flags.get("terminate") == Some(&true) {
                     if let Some(terminal) = &self.terminal {
                         *terminal.0.lock().expect("terminal delivery poisoned") = Some(render);
@@ -250,9 +163,7 @@ struct Presentation {
     preview_request: Option<(PreviewFace, CorrelationId)>,
     preview_setters: VecDeque<CorrelationId>,
     info_request: Option<WeakEmitter>,
-    setup: Ui::SetupPresentation,
     corner_control: Ui::CornerControlPresentation,
-    macos_major: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -453,14 +364,14 @@ impl Presentation {
         };
         let (corner_help, corner_installation) =
             match (self.corner_control.trusted, self.corner_control.enabled) {
-                (Some(true), true) => ("Prevent corner sleep: On", "Installed, On"),
-                (Some(true), false) => ("Prevent corner sleep: Off", "Installed, Off"),
-                _ => ("Prevent corner sleep: Install", "Not installed"),
+                (Some(true), true) => ("Block Sleep Corners: On", "Installed, On"),
+                (Some(true), false) => ("Block Sleep Corners: Off", "Installed, Off"),
+                _ => ("Block Sleep Corners: Install", "Not installed"),
             };
-        let setup_enabled = self.status.is_some() && !self.closing;
+        let corner_enabled = self.status.is_some() && !self.closing;
         let corner_installed = self.corner_control.trusted == Some(true);
         let protection_label = "No Sleep:";
-        let corner_label = "Prevent corner sleep:";
+        let corner_label = "Block Sleep Corners:";
         let version_label = "Version:";
         let site_label = "Website:";
         let protection_value = format!("{protection}{separator}{detail}");
@@ -499,12 +410,6 @@ impl Presentation {
             ("info_help".into(), "Open the AI2ScreenWake website".into()),
             ("info_url".into(), info_url.into()),
             ("corner_help".into(), corner_help.into()),
-            ("setup_title".into(), "Stop sleep corners".into()),
-            ("setup_instruction".into(), "To stop sleep corners, enable device control by dragging the icon to the panel above".into()),
-            ("setup_drag_label".into(), "Drag AI2ScreenWake to the panel above".into()),
-            ("setup_url".into(), "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
-            ("setup_session".into(), self.setup.session.to_string()),
-            ("setup_message".into(), self.setup.message.clone()),
             (
                 "cycle_preview".into(),
                 "Cycle TV: No Sleep, Can Sleep, Error preview".into(),
@@ -517,7 +422,7 @@ impl Presentation {
             ("hover_corner_label".into(), corner_label.into()),
             (
                 "hover_corner_value".into(),
-                if setup_enabled && !corner_installed {
+                if corner_enabled && !corner_installed {
                     "Click to install"
                 } else {
                     corner_installation
@@ -539,12 +444,7 @@ impl Presentation {
                 ("terminate".into(), terminate),
                 ("termination_failed".into(), self.termination_failed),
                 ("open_info".into(), false),
-                ("open_setup".into(), false),
-                ("setup_visible".into(), self.setup.visible && !self.closing),
-                ("setup_enabled".into(), setup_enabled),
-                ("setup_trusted".into(), self.setup.trusted == Some(true)),
-                ("setup_checked".into(), self.setup.trusted.is_some()),
-                ("setup_guard_ready".into(), self.setup.guard_ready),
+                ("corner_enabled".into(), corner_enabled),
                 ("corner_installed".into(), corner_installed),
                 ("corner_on".into(), self.corner_control.enabled),
             ]),
@@ -571,9 +471,9 @@ impl Presentation {
             "corner_accessibility_required" | "corner_pointer_inside"
         );
         let copy = match failure.fault_code.as_str() {
-            "corner_accessibility_required" => format!(
-                "Enable AI2ScreenWake in {}, then turn No Sleep on again.",
-                crate::accessibility::panel_name(self.macos_major)),
+            "corner_accessibility_required" => {
+                "Enable AI2ScreenWake in System Settings, then turn No Sleep on again.".into()
+            }
             "corner_pointer_inside" => {
                 "Move the pointer away from the screen saver corner, then turn No Sleep on again.".into()
             }
@@ -605,27 +505,12 @@ fn observe_menu_deferred(
     let sink = Arc::new(RenderSink {
         observer,
         terminal,
-        setup_activation: Mutex::new(None),
         hover_log,
         hover_log_verified: AtomicBool::new(false),
     });
     let subscription = bus.subscribe(sink.clone());
     log::observe(bus, &sink);
     let presentation = Arc::new(Mutex::new(Presentation::default()));
-    let platform = presentation.clone();
-    bus.observe_action::<Power::Corners::Access::Queried>(move |result, events| {
-        if let Some(major) = result.macos_major {
-            let mut view = platform.lock().expect("menu projection poisoned");
-            view.macos_major = Some(major);
-            if view.error_recovery && view.error.starts_with("Enable AI2ScreenWake") {
-                view.error = format!(
-                    "Enable AI2ScreenWake in {}, then turn No Sleep on again.",
-                    crate::accessibility::panel_name(Some(major))
-                );
-                view.render(events);
-            }
-        }
-    });
     let corner_control = presentation.clone();
     bus.observe_action::<Ui::Accessibility::Control::Changed>(move |state, events| {
         let mut view = corner_control.lock().expect("menu projection poisoned");
@@ -633,19 +518,6 @@ fn observe_menu_deferred(
             view.corner_control = state;
             view.render(events);
         }
-    });
-    let setup = presentation.clone();
-    bus.observe_action::<Ui::Accessibility::Setup::Changed>(move |state, events| {
-        let mut view = setup.lock().expect("menu projection poisoned");
-        if state.session < view.setup.session {
-            return;
-        }
-        let open = state.open_settings && state.visible && !view.closing;
-        view.macos_major = state.macos_major.or(view.macos_major);
-        view.setup = state;
-        let mut projection = view.projection(false);
-        projection.flags.insert("open_setup".into(), open);
-        events.emit::<Ui::Menu::Presentation::Render>(projection);
     });
     let info = presentation.clone();
     bus.observe_action::<Ui::Info::Website::Activated>(move |_, events| {
@@ -1123,8 +995,8 @@ fn run_host(
                     });
                 }
 
-                NativeIntent::OpenSetup => {
-                    bus.emit::<Ui::Accessibility::Setup::Activated>(Empty {})
+                NativeIntent::InstallCorners => {
+                    bus.emit::<Ui::Accessibility::Install::Begin>(Empty {})
                 }
                 NativeIntent::QueryCorners => {
                     bus.emit::<Ui::Accessibility::Control::Query>(Empty {})
@@ -1134,18 +1006,6 @@ fn run_host(
                 }
                 NativeIntent::ActivateCorners => {
                     bus.emit::<Ui::Accessibility::Control::Activated>(Empty {})
-                }
-                NativeIntent::SetupOpened { session, opened } => {
-                    bus.emit::<Ui::Accessibility::Setup::Completed>(Ui::SetupCompletion {
-                        session,
-                        opened,
-                    });
-                }
-                NativeIntent::CheckAccessibility { session } => {
-                    bus.emit::<Ui::Accessibility::Setup::Check>(Ui::SetupSession { session });
-                }
-                NativeIntent::CloseSetup { session } => {
-                    bus.emit::<Ui::Accessibility::Setup::Dismissed>(Ui::SetupSession { session });
                 }
                 NativeIntent::CyclePreview if resources.is_some() && quit_deadline.is_none() => {
                     bus.emit::<Ui::Preview::Control::Activated>(Empty {});

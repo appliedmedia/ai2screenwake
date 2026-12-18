@@ -1,6 +1,5 @@
 // MenuBarController.swift Copyright (c) 2026:AndrewC. All Rights Reserved. Do Not Distribute.
 import AppKit
-import CoreGraphics
 
 enum MenuViewFailure: Error {
     case statusButtonUnavailable
@@ -25,107 +24,6 @@ final class MenuContentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.initialFirstResponder = self
-    }
-}
-
-@MainActor
-final class ApplicationIconDragView: NSView, NSDraggingSource {
-    let applicationURL: URL
-    let icon = NSImageView(frame: NSRect(x: 0, y: 0, width: 288, height: 288))
-    var image: NSImage? { icon.image }
-    private let beginDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)?
-
-    init(applicationURL: URL, beginDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil) {
-        self.applicationURL = applicationURL
-        self.beginDrag = beginDrag
-        super.init(frame: NSRect(x: 20, y: 80, width: 420, height: 312))
-        icon.image = NSWorkspace.shared.icon(forFile: applicationURL.path)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        addSubview(icon)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.separatorColor.cgColor
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        setAccessibilityElement(true)
-        setAccessibilityLabel(applicationURL.deletingPathExtension().lastPathComponent)
-        setAccessibilityRole(.button)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var acceptsFirstResponder: Bool { true }
-
-    override func layout() {
-        super.layout()
-        icon.frame.origin = NSPoint(x: (bounds.width - 288) / 2, y: (bounds.height - 288) / 2)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(convert(point, from: superview)) ? self : nil
-    }
-
-    func draggingItem() -> NSDraggingItem {
-        let item = NSDraggingItem(pasteboardWriter: applicationURL as NSURL)
-        item.setDraggingFrame(icon.frame, contents: image)
-        return item
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let item = draggingItem()
-        if let beginDrag {
-            beginDrag(self, event, item)
-        } else {
-            beginDraggingSession(with: [item], event: event, source: self)
-        }
-    }
-
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        .copy
-    }
-}
-
-struct SettingsWindowAnchor {
-    // Measured on macOS 27.0.1: bounds are public; the untrusted app cannot read Settings AX.
-    static let sidebarWidth: CGFloat = 232
-    let bounds: NSRect
-    let primaryHeight: CGFloat
-    let visibleFrames: [NSRect]
-
-    var contentWidth: CGFloat { bounds.width - Self.sidebarWidth }
-
-    func frame(height: CGFloat) -> NSRect? {
-        let settings = NSRect(x: bounds.minX, y: primaryHeight - bounds.maxY,
-                              width: bounds.width, height: bounds.height)
-        guard contentWidth > 0, height > 0,
-              let screen = visibleFrames.filter({ $0.intersects(settings) }).max(by: {
-                  let left = $0.intersection(settings)
-                  let right = $1.intersection(settings)
-                  return left.width * left.height < right.width * right.height
-              }) else { return nil }
-        let x = max(screen.minX, min(settings.minX + Self.sidebarWidth, screen.maxX - contentWidth))
-        let y = max(screen.minY, min(settings.minY - height, screen.maxY - height))
-        return NSRect(x: x, y: y, width: contentWidth, height: height)
-    }
-
-    @MainActor
-    static func current() -> SettingsWindowAnchor? {
-        let owners = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
-            .map(\.processIdentifier)
-        guard let primary = NSScreen.screens.first,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for window in windows {
-            guard let owner = window[kCGWindowOwnerPID as String] as? NSNumber,
-                  owners.contains(owner.int32Value),
-                  let layer = window[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
-                  let values = window[kCGWindowBounds as String] as? [String: Any],
-                  let bounds = CGRect(dictionaryRepresentation: values as CFDictionary),
-                  bounds.width > sidebarWidth else { continue }
-            return SettingsWindowAnchor(bounds: bounds, primaryHeight: primary.frame.height,
-                                        visibleFrames: NSScreen.screens.map(\.visibleFrame))
-        }
-        return nil
     }
 }
 
@@ -225,7 +123,7 @@ private struct StatusHoverRow: Equatable {
 private final class StatusHoverPanel: NSPanel {
     private static let inset = NSSize(width: 8, height: 5)
     private let captions: [NSTextField]
-    private let links = [StatusHoverLink(.openSetup), StatusHoverLink(.showLog), StatusHoverLink(.openInfo)]
+    private let links = [StatusHoverLink(.installCorners), StatusHoverLink(.showLog), StatusHoverLink(.openInfo)]
     private let activate: (NativeIntent) -> Void
     private var rows: [StatusHoverRow] = []
     private var layoutWidth: CGFloat = 0
@@ -381,14 +279,11 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let terminate: () -> Void
     private let openURL: (URL) -> Bool
     private let displaySurfaces: Bool
-    private let currentApplication: () -> URL
     private let pressedMouseButtons: () -> Int
     private let mouseLocation: () -> NSPoint
     private let uptime: () -> TimeInterval
     private let orderStatusHover: @MainActor (NSPanel) -> Void
     private let scheduleHoverTimer: @MainActor (Timer) -> Void
-    private let settingsWindow: @MainActor () -> SettingsWindowAnchor?
-    private let beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)?
     private let images: [String: NSImage]
     private var hasProjection = false
     private var toggleEnabled = false
@@ -407,38 +302,27 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private(set) var menuAnchor: NSRect?
     private(set) var logWindow: NSWindow?
     private(set) var logTextView: NSTextView?
-    private(set) var setupWindow: NSWindow?
-    private(set) var setupIcon: ApplicationIconDragView?
-    private(set) var setupInstruction: NSTextField?
-    private(set) var setupMessage: NSTextField?
-    private var setupSession: UInt64?
 
     init(
         assets: URL?, displaySurfaces: Bool = true, popover suppliedPopover: NSPopover? = nil,
         makeStatusButton: ((CGFloat) -> (NSStatusItem?, NSButton?))? = nil,
         openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-        currentApplication: @escaping () -> URL = { Bundle.main.bundleURL },
         pressedMouseButtons: @escaping () -> Int = { NSEvent.pressedMouseButtons },
         mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         orderStatusHover: @escaping @MainActor (NSPanel) -> Void = { $0.orderFrontRegardless() },
         scheduleHoverTimer: @escaping @MainActor (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) },
-        settingsWindow: @escaping @MainActor () -> SettingsWindowAnchor? = { SettingsWindowAnchor.current() },
-        beginSetupDrag: ((ApplicationIconDragView, NSEvent, NSDraggingItem) -> Void)? = nil,
         emit: @escaping (NativeIntent) -> Void, terminate: @escaping () -> Void
     ) throws {
         self.emit = emit
         self.terminate = terminate
         self.openURL = openURL
         self.displaySurfaces = displaySurfaces
-        self.currentApplication = currentApplication
         self.pressedMouseButtons = pressedMouseButtons
         self.mouseLocation = mouseLocation
         self.uptime = uptime
         self.orderStatusHover = orderStatusHover
         self.scheduleHoverTimer = scheduleHoverTimer
-        self.settingsWindow = settingsWindow
-        self.beginSetupDrag = beginSetupDrag
         self.popover = suppliedPopover ?? NSPopover()
         let factory = makeStatusButton ?? { width in
             if displaySurfaces {
@@ -514,7 +398,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         versionLine.frame = NSRect(x: 12, y: 3, width: 152, height: 11)
         versionLine.font = .monospacedDigitSystemFont(ofSize: 8, weight: .regular)
         versionLine.textColor = .secondaryLabelColor
-        for (control, symbol) in [(infoItem, "info.circle"), (cornerItem, "arrow.down.to.line")] {
+        for (control, symbol) in [(infoItem, "info.circle"), (cornerItem, "viewfinder")] {
             control.isBordered = false
             control.imagePosition = .imageOnly
             control.imageScaling = .scaleProportionallyDown
@@ -820,12 +704,11 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if hasProjection && toggleEnabled { emit(.toggle) }
     }
 
-    func render(text: [String: String], flags: [String: Bool], setup: SetupDelivery? = nil) {
+    func render(text: [String: String], flags: [String: Bool]) {
         if flags["terminate"] == true {
             suspendStatusHoverForQuit()
             cancelPress()
             hasProjection = false
-            stopSetup()
             hideLog()
             terminate()
             return
@@ -878,11 +761,11 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             emit(flags["open_info"] == true ? .infoFailed : .rendererFailed)
             return
         }
-        canInspectCorners = flags["setup_enabled"] == true
+        canInspectCorners = flags["corner_enabled"] == true
         hoverRows = [
             StatusHoverRow(label: protectionLabel, value: protection),
             StatusHoverRow(label: cornerLabel, value: corners,
-                           intent: !installed && canInspectCorners ? .openSetup : nil),
+                           intent: !installed && canInspectCorners ? .installCorners : nil),
             StatusHoverRow(label: versionLabel, value: version),
             StatusHoverRow(label: logLabel, value: text["hover_log_value"] ?? showLog,
                            intent: .showLog, path: text["hover_log_path"]),
@@ -950,117 +833,6 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             }
             emit(openURL(url) ? .infoOpened : .infoFailed)
         }
-        if flags["setup_visible"] == true {
-            presentSetup(text: text, open: flags["open_setup"] == true, delivery: setup)
-        } else {
-            stopSetup()
-        }
-    }
-
-    private func stopSetup() {
-        setupSession = nil
-        setupWindow?.orderOut(nil)
-    }
-
-    private func presentSetup(text: [String: String], open: Bool, delivery: SetupDelivery?) {
-        guard let value = text["setup_session"], let session = UInt64(value),
-              let instruction = text["setup_instruction"], let dragLabel = text["setup_drag_label"],
-              let message = text["setup_message"], let title = text["setup_title"] else {
-            emit(.rendererFailed)
-            return
-        }
-        if open {
-            if let delivery, !delivery.begin() {
-                stopSetup()
-                return
-            }
-            stopSetup()
-            popover.performClose(nil)
-            let app = currentApplication().standardizedFileURL
-            guard app.isFileURL, app.pathExtension == "app",
-                  let target = text["setup_url"],
-                  target == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-                  let url = URL(string: target) else {
-                emit(.setupOpened(session: session, opened: false))
-                return
-            }
-            let window = EscapeCloseWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 460, height: 440),
-                styleMask: [.titled, .closable], backing: .buffered, defer: false
-            )
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            let heading = NSTextField(wrappingLabelWithString: instruction)
-            heading.font = .systemFont(ofSize: 16, weight: .semibold)
-            heading.alignment = .center
-            let status = NSTextField(wrappingLabelWithString: message)
-            status.font = .systemFont(ofSize: 13)
-            status.isEditable = false
-            status.isSelectable = false
-            status.setAccessibilityElement(true)
-            let icon = ApplicationIconDragView(applicationURL: app, beginDrag: beginSetupDrag)
-            icon.setAccessibilityLabel(dragLabel)
-            icon.setAccessibilityHelp(instruction)
-            for child in [heading, icon] { window.contentView?.addSubview(child) }
-            setupWindow = window
-            setupInstruction = heading
-            setupMessage = status
-            setupIcon = icon
-            setupSession = session
-            window.title = title
-            let opened = openURL(url)
-            layoutSetup(anchor: opened ? settingsWindow() : nil)
-            if delivery?.isCancelled == true {
-                stopSetup()
-            } else if displaySurfaces {
-                window.orderFrontRegardless()
-                if NSApplication.shared.isActive {
-                    window.makeKey()
-                }
-            }
-            emit(.setupOpened(session: session, opened: opened))
-        }
-        if setupSession == session {
-            setupWindow?.title = title
-            setupInstruction?.stringValue = instruction
-            setupMessage?.stringValue = message
-            if !open { layoutSetup(anchor: settingsWindow()) }
-        }
-    }
-
-    private func layoutSetup(anchor: SettingsWindowAnchor?) {
-        guard let window = setupWindow, let heading = setupInstruction,
-              let status = setupMessage, let drag = setupIcon,
-              let headingFont = heading.font, let statusFont = status.font else {
-            emit(.rendererFailed)
-            return
-        }
-        let width = anchor?.contentWidth ?? 460
-        let inner = width - 40
-        func height(_ label: NSTextField, font: NSFont) -> CGFloat {
-            let text = NSAttributedString(string: label.stringValue, attributes: [.font: font])
-            return ceil(text.boundingRect(with: NSSize(width: inner, height: .greatestFiniteMagnitude),
-                                          options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 4
-        }
-        let hasFailure = !status.stringValue.isEmpty
-        status.isHidden = !hasFailure
-        if hasFailure {
-            if status.superview == nil { window.contentView?.addSubview(status) }
-            status.frame = NSRect(x: 20, y: 20, width: inner, height: height(status, font: statusFont))
-        } else {
-            status.removeFromSuperview()
-            status.frame = .zero
-        }
-        drag.frame = NSRect(x: 20, y: hasFailure ? status.frame.maxY + 12 : 20, width: inner, height: 312)
-        drag.needsLayout = true
-        drag.layoutSubtreeIfNeeded()
-        heading.frame = NSRect(x: 20, y: drag.frame.maxY + 12, width: inner, height: height(heading, font: headingFont))
-        window.setContentSize(NSSize(width: width, height: heading.frame.maxY + 20))
-        if let frame = anchor?.frame(height: window.frame.height) {
-            window.setFrame(frame, display: false)
-        } else if displaySurfaces {
-            window.center()
-        }
     }
 
     private func hideLog() {
@@ -1112,13 +884,7 @@ final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if sender === setupWindow {
-            if let session = setupSession {
-                // Retire the session now. The Rust render hides the window.
-                setupSession = nil
-                emit(.closeSetup(session: session))
-            }
-        } else if sender === logWindow {
+        if sender === logWindow {
             emit(.closeLog)
         }
         return false

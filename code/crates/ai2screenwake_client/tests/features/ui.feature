@@ -27,7 +27,7 @@ Feature: Generated native menu follows observed owner state
       | Error         | the owner observes unresolved protection      | unknown | enabled    | Error. Protection could not be confirmed. Try again. | Not installed  |
       | Error preview | the large TV is activated from confirmed Off  | granted | disabled   | Off (Error preview, no real fault)                   | Installed, Off |
 
-  @hover_links
+  @hover_links @corner_prompt
   Scenario Outline: The hover panel uses current corner trust without changing status help
     Given the native menu observes an in-memory owner
     When the owner observes confirmed Off
@@ -43,13 +43,13 @@ Feature: Generated native menu follows observed owner state
 
   @hover_links
   Scenario: Hover reads a grant without retrying unchanged corner configuration
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     When the hover panel refreshes a new grant and then reads the same trust again
-    Then both hover refreshes read trust without opening setup and only the grant configures the guard
+    Then both hover refreshes read trust without prompting and only the grant configures the guard
 
   @hover_links @corner_query_priority
   Scenario Outline: An overlapping corner query keeps the explicit menu refresh
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     And controlled corner trust is granted
     When a <first> refresh queues a <second> refresh before its corner trust result
     Then only the menu refresh configures unchanged trust and the native read count is <reads>
@@ -59,18 +59,18 @@ Feature: Generated native menu follows observed owner state
       | menu  | hover  | 1     |
       | hover | menu   | 2     |
 
-  @hover_links @hover_triad
-  Scenario: A queued hover Install cannot open setup after an observed grant
-    Given a controlled Accessibility setup owner that is Off
+  @hover_links @hover_triad @corner_prompt
+  Scenario: A queued hover Install cannot request permission after an observed grant
+    Given a controlled corner owner that is Off
     When the queued hover Install arrives after a fresh grant
-    Then the stale Install is logged without opening setup or changing the preference
+    Then the stale Install is logged without a prompt or a preference change
     When a new hover Install arrives after trust is revoked
-    Then exactly one native setup effect opens for the eligible retry
+    Then the eligible retry requests permission exactly once without opening an app window
 
   @hover_links @hover_triad
   Scenario: First denied hover does not retry the optional guard after basic On
-    Given a controlled Accessibility setup owner that is On
-    When the hover panel refreshes denied corner trust
+    Given a controlled corner owner that is On
+    When the hover panel refreshes corner trust
     Then hover shows the denial without retrying the guard
     When the menu refreshes its corner authorization
     Then the ordinary menu still configures the guard once
@@ -90,45 +90,14 @@ Feature: Generated native menu follows observed owner state
   Scenario: A Configure replacement loss before its cached success remains the current fault
     Given a recorded corner installation with controlled Configure completions
     When replacement B loses before its matching cached Configured success
-    Then B's loss remains and setup readiness stays false without basic assertion churn
-
-  @polish_copy
-  Scenario Outline: Settings failure copy matches running macOS <major>
-    Given a controlled Accessibility setup owner that is Off
-    And the native system major version is <major>
-    When the explicit Accessibility settings effect is refused
-    Then setup failure says "Couldn't open <panel>. Open it in System Settings."
-
-    Examples:
-      | major | panel                             |
-      | 26    | Privacy & Security > Accessibility |
-      | 27    | Device Control and Data Access     |
-
-  @polish_copy
-  Scenario: Untrusted normal setup carries no status or legacy authorization paragraph
-    Given a controlled Accessibility setup owner that is Off
-    When the explicit setup effect completes without a grant
-    Then normal setup has only the instruction and drag content with no status copy
-
-  @polish_copy
-  Scenario Outline: Permission recovery uses the native-observed macOS <major> panel
-    Given a controlled Accessibility setup owner that is Off
-    And the native system major version is <major>
-    When the menu refreshes its corner authorization
-    And a permission failure is observed on the native error stream
-    Then menu recovery says "Enable AI2ScreenWake in <panel>, then turn No Sleep on again."
-
-    Examples:
-      | major | panel                             |
-      | 26    | Privacy & Security > Accessibility |
-      | 27    | Device Control and Data Access     |
+    Then B's loss remains without basic assertion churn
 
   @corner_control
   Scenario Outline: A fresh menu query projects actual <trust> trust as <state>
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     And controlled corner trust is <trust>
     When the menu refreshes its corner authorization
-    Then the corner icon offers <state> without Settings effects or basic assertion work
+    Then the corner icon offers <state> without prompts or basic assertion work
 
     Examples:
       | trust   | state   |
@@ -137,7 +106,7 @@ Feature: Generated native menu follows observed owner state
 
   @corner_control
   Scenario: Trusted corner controls retire and reinstall only the optional filter
-    Given a controlled Accessibility setup owner that is On
+    Given a controlled corner owner that is On
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     And the trusted corner preference cycles Off then On
@@ -145,7 +114,7 @@ Feature: Generated native menu follows observed owner state
 
   @corner_control
   Scenario: Trusted corner control remains resource-free while basic protection is Off
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     And the trusted corner preference cycles Off then On
@@ -153,7 +122,7 @@ Feature: Generated native menu follows observed owner state
 
   @corner_control
   Scenario: Disabled corner preference survives a new basic On acquisition
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     And corner prevention is disabled before basic protection turns On
@@ -161,134 +130,57 @@ Feature: Generated native menu follows observed owner state
 
   @corner_control
   Scenario: A queued old preference cannot stop the newest enabled filter
-    Given a controlled Accessibility setup owner that is On
+    Given a controlled corner owner that is On
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     And two corner toggles are queued before native configuration
     Then only the newest On preference runs without filter or assertion churn
 
-  @corner_control
-  Scenario: Install remains an explicit setup action, never a permission challenge
-    Given a controlled Accessibility setup owner that is Off
+  @corner_control @corner_prompt
+  Scenario Outline: Explicit Install requests permission without changing basic <state>
+    Given a controlled corner owner that is <state>
     When the menu refreshes its corner authorization
     And the Install corner icon is activated
-    Then one explicit setup effect is requested without granting trust or enabling protection
+    Then one native prompt does not grant trust or change basic protection
+    When actual corner trust is granted
+    And the hover panel refreshes corner trust
+    Then hover shows Installed, On without requesting permission again
+
+    Examples:
+      | state |
+      | Off   |
+      | On    |
+
+  @corner_prompt
+  Scenario: An Install link cannot prompt when macOS already granted unobserved trust
+    Given a controlled corner owner that is Off
+    When the menu refreshes its corner authorization
+    And actual corner trust is granted
+    And the hover Install link is activated
+    Then the link does not prompt, grant trust, or toggle the preference
 
   @corner_control
   Scenario: Corner preference is not restored across owner relaunch
-    Given a controlled Accessibility setup owner that is Off
+    Given a controlled corner owner that is Off
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     And corner prevention is disabled without changing basic protection
     And the owner is recreated while trust stays granted
     And the menu refreshes its corner authorization
-    Then the corner icon offers On without Settings effects or basic assertion work
+    Then the corner icon offers On without prompts or basic assertion work
 
   @corner_control
   Scenario: A Configure whose own journal append fails cannot install filtering
-    Given a controlled Accessibility setup owner with a Configure-failing journal
+    Given a controlled corner owner with a Configure-failing journal
     And controlled corner trust is granted
     When the menu refreshes its corner authorization
     Then failed Configure persistence prevents filter activation without skipping basic cleanup
 
-  @installer_copy
-  Scenario: Installer copy names only implemented corner protection without a long explanation
-    Given a controlled Accessibility setup owner that is On
-    When the explicit setup effect completes and actual trust becomes enabled
-    Then setup renders the concise corner instruction without an explanation or lid claim
-
-  @provider_current
-  Scenario: Saturated native setup completion retains the newest session and its first outcome
-    When setup completions arrive out of order while native input is saturated
-    Then the newest session completes once with its original outcome
-
-  @provider_current
-  Scenario: An old same-acquisition filter loss cannot discard replacement success
-    Given a controlled Accessibility setup owner that is On
-    When the explicit setup effect completes and actual trust becomes enabled
-    And the old filter loses after recheck admission before replacement readiness
-    Then replacement readiness survives the old loss and current loss still clears it
-
-  @provider_current
-  Scenario: A Recheck whose own journal append fails cannot activate a native filter
-    Given a controlled Accessibility setup owner with a Recheck-failing journal
-    When the explicit setup effect completes and actual trust becomes enabled
-    Then failed Recheck persistence prevents filter activation without skipping basic cleanup
-
-  @setup_review @accessibility_setup
-  Scenario: Lifecycle loss invalidates ready setup even when fresh trust remains granted
-    Given a controlled Accessibility setup owner that is On
-    When the explicit setup effect completes and actual trust becomes enabled
-    And the setup acquisition loses lifecycle availability while trust stays enabled
-    Then setup readiness stays false without assertion churn or restoring stale authority
-
-  @setup_review @accessibility_setup
-  Scenario Outline: Rust schedules permission observations only until explicit <control>
-    Given a controlled Accessibility setup owner that is On
-    When the explicit setup effect completes and actual trust becomes enabled
-    And owner-scheduled permission checks are observed before <control>
-    Then no later native permission check occurs after setup retirement
-
-    Examples:
-      | control |
-      | close   |
-      | Off     |
-      | Quit    |
-
-  @accessibility_setup @setup_effect_retirement
-  Scenario: Off admitted before queued setup rendering prevents the native Settings launch
-    Given a controlled Accessibility setup owner that is On
-    When explicit Off is queued before the setup effect is delivered
-    Then retired setup rendering requests no native window or Settings launch
-
-  @accessibility_setup
-  Scenario Outline: Explicit trust setup preserves ordinary <state> protection without assertion churn
-    Given a controlled Accessibility setup owner that is <state>
-    When the explicit setup effect completes and actual trust becomes enabled
-    Then only the current setup reports trust and optional readiness without changing ordinary protection
-
-    Examples:
-      | state |
-      | On    |
-      | Off   |
-
-  @accessibility_setup
-  Scenario: System Settings refusal is visible only in the requested setup window
-    Given a controlled Accessibility setup owner that is On
-    When the explicit Accessibility settings effect is refused
-    Then its named nonfatal failure leaves basic protection On and the setup window visible
-
-  @accessibility_setup
-  Scenario Outline: A queued <control> retires setup before a stale grant can arm the filter
-    Given a controlled Accessibility setup owner that is On
-    When <control> precedes the queued native trust observation
-    Then the stale setup cannot open settings or arm optional filtering
-
-    Examples:
-      | control |
-      | close   |
-      | Off     |
-      | Toggle  |
-      | Quit    |
-
-  @accessibility_setup
-  Scenario Outline: An admitted <control> fences an already queued optional native recheck
-    Given a controlled Accessibility setup owner that is On
-    When <control> precedes the queued native filter recheck
-    Then the stale setup cannot open settings or arm optional filtering
-
-    Examples:
-      | control |
-      | close   |
-      | Off     |
-      | Toggle  |
-      | Quit    |
-
-  @accessibility_setup
-  Scenario: Ordinary menu rendering advertises explicit setup without opening settings
+  @corner_control
+  Scenario: Ordinary menu rendering advertises explicit Install without prompting
     Given a typed native menu observation is registered
     When the owner observes confirmed protection On
-    Then Accessibility setup is discoverable without a settings effect or ordinary warning
+    Then the corner Install is discoverable without an extra window or ordinary warning
 
   @permission_independent
   Scenario: Optional permission denial keeps real private control On without a corner warning

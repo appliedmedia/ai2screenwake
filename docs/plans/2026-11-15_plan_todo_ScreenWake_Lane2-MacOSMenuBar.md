@@ -4,9 +4,11 @@
 
 AndrewC's 2026-12-12 decision replaces the earlier hover capability paragraph with the [four-bullet Rust tooltip](<2026-11-15_plan_todo_ScreenWake_Orch.md#trd>). Swift rendering and the separate accessibility label are unchanged.
 
-[AndrewC's 2026-12-13 decisions](<2026-11-15_plan_todo_ScreenWake_Orch.md#autodecisions>) leave key handling during a status-item press to AppKit. The app does not use keys to cancel a mouse press. Keyboard and Accessibility activation remain available. Escape closes the dropdown, the log window, and the setup window. The two windows send their existing close intents and wait for the Rust render.
+[AndrewC's 2026-12-13 decisions](<2026-11-15_plan_todo_ScreenWake_Orch.md#autodecisions>) leave key handling during a status-item press to AppKit. The app does not use keys to cancel a mouse press. Keyboard and Accessibility activation remain available. Escape closes the dropdown or sends the log window's existing Close intent. The Rust render hides the log.
 
 [U23](<2026-11-15_plan_todo_ScreenWake_Orch.md#u23-readable-log-delivery>) uses `Log...` in the dropdown and `Log:` with the verified file link in the hover popup. Rust reads the file once per open and sends the text only to the log window. AppKit opens at the bottom and lets you select and copy across lines. Menu renders do not send the log text.
+
+[U24](<2026-11-15_plan_todo_ScreenWake_Orch.md#u24-block-sleep-corners>) replaces the drag window with the macOS Accessibility request. AppKit renders the four-corner bracket and sends typed input. Rust owns the request, trust and preference. Neither passive refresh nor a stale Install after a grant can prompt. The hover values are `Click to install`, `Installed, On` and `Installed, Off`.
 
 ## Historical PR #11 source and handling
 
